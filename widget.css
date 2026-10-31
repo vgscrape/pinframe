@@ -1,0 +1,329 @@
+/* Tokens from DESIGN.md. The chrome stays monochrome so the pins supply all the colour. */
+:root {
+  --ink: #121316;
+  --paper: #f7f6f2;
+  --scrim: rgba(10, 10, 12, 0.62);
+  --hairline: rgba(255, 255, 255, 0.22);
+
+  --back-bg: var(--paper);
+  --back-fg: var(--ink);
+  --back-muted: #5d5f66;
+  --field: #ffffff;
+  --field-rim: rgba(18, 19, 22, 0.16);
+  --problem: #b3261e;
+
+  --step: 4px;
+  --pad: 14px; /* must match PAD in main.js */
+  --radius: 26px; /* replaced from main.js: 12% of the size setting's nominal width */
+  --font: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --back-bg: #1c1d21;
+    --back-fg: #f1f0ec;
+    --back-muted: #a3a5ab;
+    --field: #26272c;
+    --field-rim: rgba(255, 255, 255, 0.14);
+    --problem: #ff8a80;
+  }
+}
+
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  font-family: var(--font);
+  user-select: none;
+}
+
+[hidden] { display: none !important; }
+
+button {
+  font: inherit;
+  cursor: pointer;
+}
+button:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--paper);
+  outline-offset: 2px;
+}
+
+svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ---- the tile and its two faces ---- */
+
+.tile {
+  position: absolute;
+  inset: var(--pad);
+  perspective: 900px;
+}
+
+.face {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: var(--radius);
+  backface-visibility: hidden;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32), 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: transform 450ms cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+
+.front { background: var(--ink); }
+.back { transform: rotateY(180deg); }
+.tile.editing .front { transform: rotateY(-180deg); }
+.tile.editing .back { transform: rotateY(0deg); }
+
+/* ---- front: the pin ---- */
+
+.layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 700ms ease;
+}
+.layer.shown { opacity: 1; }
+
+.saved-mark {
+  position: absolute;
+  top: calc(var(--radius) * 0.45);
+  right: calc(var(--radius) * 0.45);
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(18, 19, 22, 0.72);
+  color: var(--paper);
+}
+.saved-mark svg { width: 12px; height: 12px; stroke-width: 2.25; }
+
+.chrome {
+  position: absolute;
+  inset: auto 0 0 0;
+  display: flex;
+  align-items: center;
+  gap: calc(var(--step) * 1.5);
+  padding: calc(var(--step) * 10) calc(var(--step) * 3) calc(var(--step) * 3);
+  background: linear-gradient(transparent, var(--scrim));
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+body:hover .chrome, body.hover .chrome { opacity: 1; }
+
+.nav {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--hairline);
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--paper);
+}
+
+.save {
+  margin-left: auto;
+  height: 30px;
+  padding: 0 calc(var(--step) * 3) 0 calc(var(--step) * 2.5);
+  display: flex;
+  align-items: center;
+  gap: calc(var(--step) * 1.5);
+  border: 0;
+  border-radius: 15px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+.save .icon-saved { display: none; }
+.save.saved {
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+.save.saved .icon-save { display: none; }
+.save.saved .icon-saved { display: block; }
+.save:disabled { cursor: progress; }
+
+/* The small tile has room for Save only; the wheel still flips. */
+@media (max-width: 200px) {
+  .nav { display: none; }
+}
+
+.status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--step) * 3);
+  padding: calc(var(--step) * 5);
+  background: var(--ink);
+  color: rgba(247, 246, 242, 0.78);
+  font-size: 12.5px;
+  line-height: 1.45;
+  text-align: center;
+  white-space: pre-line;
+}
+.status p { margin: 0; }
+
+.outline, .solid {
+  height: 30px;
+  padding: 0 calc(var(--step) * 3);
+  border-radius: 15px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.status .outline {
+  border: 1px solid var(--hairline);
+  background: transparent;
+  color: var(--paper);
+}
+
+/* ---- live feed: the page itself is a native view main.js lays over the tile, below this bar ---- */
+
+.feedbar { display: none; }
+
+body.feed .face { display: none; }
+body.feed .tile {
+  border-radius: var(--radius);
+  background: var(--ink);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32), 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+body.feed .feedbar {
+  height: 36px; /* FEED_BAR in main.js */
+  display: flex;
+  align-items: center;
+  gap: calc(var(--step) * 0.5);
+  padding: 0 calc(var(--step) * 1.5);
+  color: var(--paper);
+}
+
+/* Sits in the frame's 16px bottom strip (FEED_FOOT in main.js), clear of the native page view. */
+.grip { display: none; }
+/* 12px in from the side clears the corner's curve, which cuts about 7px into this strip at a 26px radius. */
+body.feed .grip {
+  position: absolute;
+  right: 12px;
+  bottom: 1px;
+  width: 14px;
+  height: 14px;
+  display: grid;
+  place-items: center;
+  color: rgba(247, 246, 242, 0.7);
+  cursor: nwse-resize;
+}
+body.feed .grip:hover { color: var(--paper); }
+.grip svg { width: 12px; height: 12px; stroke-width: 1.5; }
+
+.bar-title {
+  flex: 1;
+  padding-left: var(--step);
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.bar-button {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--paper);
+}
+.bar-button:hover { background: rgba(255, 255, 255, 0.1); }
+.bar-button:disabled { opacity: 0.35; cursor: default; background: transparent; }
+.bar-button .icon-pause, .bar-button.on .icon-play { display: none; }
+.bar-button.on .icon-pause { display: block; }
+
+/* ---- back: edit boards ---- */
+
+.back {
+  background: var(--back-bg);
+  color: var(--back-fg);
+}
+
+#boards {
+  height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--step) * 2);
+  padding: calc(var(--step) * 4) calc(var(--step) * 3.5) calc(var(--step) * 3.5);
+}
+
+#boards label {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.hint, .problems {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.hint { color: var(--back-muted); }
+.problems {
+  max-height: 34%;
+  overflow: auto;
+  color: var(--problem);
+  white-space: pre-line;
+}
+.problems:empty { display: none; }
+
+textarea {
+  flex: 1;
+  min-height: 0;
+  resize: none;
+  box-sizing: border-box;
+  padding: calc(var(--step) * 2);
+  border: 1px solid var(--field-rim);
+  border-radius: 10px;
+  background: var(--field);
+  color: var(--back-fg);
+  font: 12px/1.5 var(--font);
+  user-select: text;
+}
+textarea::placeholder { color: var(--back-muted); }
+textarea:focus-visible { outline-color: var(--back-fg); }
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: calc(var(--step) * 1.5);
+}
+.actions button { flex: 1 1 auto; }
+.actions .outline {
+  border: 1px solid var(--field-rim);
+  background: transparent;
+  color: var(--back-fg);
+}
+.actions .solid {
+  border: 0;
+  background: var(--back-fg);
+  color: var(--back-bg);
+}
+.actions button:focus-visible { outline-color: var(--back-fg); }
+.actions button:disabled { opacity: 0.6; cursor: progress; }

@@ -1,0 +1,5 @@
+node_modules/
+# Probe screenshots (npm run snap)
+snaps/
+# Built by npm run shortcut
+pinframe.ico

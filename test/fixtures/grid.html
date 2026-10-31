@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Home feed stand-in</title>
+  <!-- Stands in for a signed-in home feed in the smoke run, with the markers measured on a real one
+       (2026-10-30): a [data-test-id=header] top bar; each pin a [data-grid-item] holding a link to
+       /pin/<id>/ labelled "<title> pin page" around a 236x thumbnail; one-tap ads marked by a
+       [data-test-id=pincard-oneTap-with-link] and linking with an absolute URL. The pins are a real
+       board's, served by the probe at /pins.json. Like the real feed, another screenful arrives
+       when you scroll near the bottom. -->
+  <style>
+    body { margin: 0; background: #fff; font: 14px sans-serif; }
+    [data-test-id=header] { position: fixed; top: 0; left: 0; right: 0; height: 80px; background: #eee; }
+    #grid { padding-top: 88px; }
+    [data-grid-item] { width: 236px; height: 420px; margin: 0 0 16px 88px; }
+    [data-grid-item] img { display: block; width: 100%; border-radius: 16px; }
+  </style>
+</head>
+<body>
+  <div data-test-id="header">header</div>
+  <div id="grid"></div>
+  <script>
+    const PAGE = 10
+    const grid = document.getElementById('grid')
+    let pins = []
+    let shown = 0
+
+    function item(href, label, src, ad = false) {
+      const el = document.createElement('div')
+      el.setAttribute('data-grid-item', 'true')
+      el.innerHTML = '<div data-test-id="pin"><div><a><img alt=""></a></div></div>'
+      el.querySelector('div div').dataset.testId = ad ? 'pincard-oneTap-with-link' : 'pincard-image-with-link'
+      el.querySelector('a').href = href
+      el.querySelector('a').setAttribute('aria-label', label)
+      el.querySelector('img').src = src
+      return el
+    }
+
+    function addPage() {
+      for (const p of pins.slice(shown, shown + PAGE)) grid.append(item(`/pin/${p.id}/`, `${p.title || 'Untitled'} pin page`, p.image))
+      if (shown === 0) grid.append(item('https://www.pinterest.com/pin/ad-one-tap/?epik=probe', 'Promoted pin page', pins.at(-1).image, true))
+      shown += PAGE
+    }
+
+    addEventListener('scroll', () => {
+      if (shown < pins.length && scrollY + innerHeight > document.body.scrollHeight - 800) addPage()
+    })
+    fetch('/pins.json').then(r => r.json()).then(list => { pins = list; addPage() })
+  </script>
+</body>
+</html>

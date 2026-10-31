@@ -1,0 +1,18 @@
+{
+  "name": "pinframe",
+  "productName": "Pinframe",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A desktop photo-frame widget that cycles through your Pinterest home feed or boards and saves pins to your Pictures folder.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test \"test/*.test.js\"",
+    "smoke": "electron . --probe=smoke --source=pinterest/home-decor",
+    "snap": "electron . --probe=snap --source=pinterest/home-decor",
+    "shortcut": "node tools/icon.js && powershell -NoProfile -ExecutionPolicy Bypass -File tools/shortcut.ps1"
+  },
+  "devDependencies": {
+    "electron": "^45.1.0"
+  }
+}
