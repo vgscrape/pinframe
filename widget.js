@@ -25,11 +25,13 @@ let timer = null
 let hovering = false
 let editing = false
 let problems = [] // feed errors from the last load, shown on the edit face
+let keeps = () => true // Curate's verdict on a pin, rebuilt whenever its settings or your saves change
 
 function applySettings(s) {
   settings = { ...settings, ...s }
   document.documentElement.style.setProperty('--radius', `${settings.radius}px`)
   document.body.classList.toggle('feed', settings.mode === 'feed')
+  keeps = curate.pinFilter(settings, savedIds)
   const auto = $('feedAuto')
   auto.classList.toggle('on', settings.feedAuto)
   auto.title = settings.feedAuto ? 'Stop scrolling on its own' : `Scroll your feed on its own, every ${settings.intervalSec} seconds`
@@ -39,6 +41,7 @@ function applySettings(s) {
 async function start() {
   applySettings(await api.getSettings())
   savedIds = new Set(await api.savedIds())
+  keeps = curate.pinFilter(settings, savedIds)
   if (settings.dev) exposeDebug()
   setInterval(refresh, REFRESH_MS)
   if (settings.mode === 'frame') await showFrame()
@@ -90,23 +93,25 @@ async function showHome() {
   await go(1)
 }
 
-let toppingUp = false
-async function topUp() {
-  if (toppingUp) return
-  toppingUp = true
-  const id = deckId
-  try {
+// Resolves to how many pins arrived. Callers share one request while it's in flight.
+let topping = null
+function topUp() {
+  topping ??= (async () => {
+    const id = deckId
     const batch = await api.homeMore()
-    if (id !== deckId) return
-    if (batch.signedIn) return deck.push(...shuffle(batch.pins))
+    if (id !== deckId) return 0
+    if (batch.signedIn) return deck.push(...shuffle(batch.pins)) && batch.pins.length
     // Signed out since (or the session expired): stop on the reason rather than loop the old pins.
     newDeck([])
     clearTimeout(timer)
     showStatus('Sign in to Pinterest to see your home feed here.', SIGN_IN)
-  } finally {
-    toppingUp = false
-  }
+    return 0
+  })().finally(() => { topping = null })
+  return topping
 }
+
+// Pins still ahead in the home feed's deck that Curate lets through.
+const keptAhead = () => deck.slice(index + 1).filter(keeps).length
 
 async function refresh() {
   // The home feed is endless, so there's nothing to refetch; reloading its page brings Pinterest's
@@ -124,12 +129,17 @@ async function refresh() {
   if (!current) await go(1)
 }
 
-async function go(dir) {
+async function go(dir, topUps = 0) {
   const ticket = ++flipTicket
   clearTimeout(timer)
   const incoming = layers[1 - visible]
+  let curated = 0 // pins passed over by Curate this flip
   for (let tries = 0; tries < deck.length; tries++) {
     index = (index + dir + deck.length) % deck.length
+    if (!keeps(deck[index])) {
+      curated++
+      continue
+    }
     // If the gif check fails (offline, timeout), show the still rather than skip the pin.
     const animated = await api.gifFor(deck[index].image).catch(() => null)
     if (ticket !== flipTicket) return
@@ -143,6 +153,11 @@ async function go(dir) {
       continue
     }
     if (ticket !== flipTicket) return
+    // Shape is only known once the image has decoded.
+    if (!curate.shapeFits(settings.shape, incoming.naturalHeight / incoming.naturalWidth)) {
+      curated++
+      continue
+    }
     api.fit(incoming.naturalHeight / incoming.naturalWidth)
     incoming.alt = pin.title
     layers[visible].classList.remove('shown')
@@ -154,10 +169,24 @@ async function go(dir) {
     renderSaved()
     schedule()
     api.shown({ id: pin.id })
-    if (settings.frame === 'home' && deck.length - 1 - index < HOME_LOW_WATER) topUp()
+    if (settings.frame === 'home' && keptAhead() < HOME_LOW_WATER) topUp()
     return
   }
+  // The home feed is endless, so a run Curate filtered out is answered with the next screenful.
+  // Three screens with nothing kept is a sign the filters, not the feed, are the problem.
+  if (settings.frame === 'home' && curated && topUps < 3 && deck.length) {
+    if (await topUp() && ticket === flipTicket) return go(dir, topUps + 1)
+  }
+  if (ticket !== flipTicket) return
+  if (curated) return showStatus('Curate leaves nothing to show here.\nLoosen it from Curate in the right-click menu.')
   showStatus('None of these pins would load.', settings.frame === 'home' ? RETRY : EDIT)
+}
+
+// After a Curate change, the pin on screen moves on if it no longer passes.
+function recheckCurrent() {
+  if (!current || settings.mode !== 'frame' || editing) return
+  const ratio = layers[visible].naturalHeight / layers[visible].naturalWidth
+  if (!keeps(current) || !curate.shapeFits(settings.shape, ratio)) go(1)
 }
 
 function schedule() {
@@ -213,6 +242,7 @@ function showStatus(message, action = null) {
 function edit() {
   editing = true
   clearTimeout(timer)
+  tile.classList.remove('muting')
   $('sources').value = settings.sources.join('\n')
   $('problems').textContent = problems.join('\n')
   $('cancel').hidden = settings.sources.length === 0
@@ -220,11 +250,31 @@ function edit() {
   setTimeout(() => $('sources').focus(), 450)
 }
 
+function editMuted() {
+  editing = true
+  clearTimeout(timer)
+  $('muted').value = settings.mutedWords.join('\n')
+  tile.classList.add('editing', 'muting')
+  setTimeout(() => $('muted').focus(), 450)
+}
+
 function closeEdit() {
   editing = false
   tile.classList.remove('editing')
+  // The muted words form stays put until the flip back has finished, so it doesn't swap mid-turn.
+  setTimeout(() => { if (!editing) tile.classList.remove('muting') }, 450)
   schedule()
 }
+
+$('mute').addEventListener('submit', async e => {
+  e.preventDefault()
+  const words = $('muted').value.split(/\r?\n/).map(l => l.trim()).filter(Boolean)
+  closeEdit()
+  // The new settings come back through onSettings, which moves on from a pin they now mute.
+  await api.setMuted(words)
+})
+$('muteCancel').addEventListener('click', closeEdit)
+$('hidePin').addEventListener('click', () => { if (current) api.hidePin(current.id) })
 
 $('boards').addEventListener('submit', async e => {
   e.preventDefault()
@@ -272,7 +322,7 @@ $('feedFrame').addEventListener('click', () => api.setMode('frame'))
 document.addEventListener('keydown', e => {
   if (settings.mode === 'feed') return
   if (editing) {
-    if (e.key === 'Escape' && settings.sources.length) closeEdit()
+    if (e.key === 'Escape' && (settings.sources.length || tile.classList.contains('muting'))) closeEdit()
     return
   }
   if (e.key === 'ArrowRight') go(1)
@@ -339,10 +389,12 @@ tile.addEventListener('pointerdown', e => {
 window.addEventListener('contextmenu', e => {
   if (e.target.closest('textarea')) return
   e.preventDefault()
-  api.showMenu()
+  const onPin = settings.mode === 'frame' && !editing && current && $('status').hidden
+  api.showMenu(onPin ? current.id : null)
 })
 
 api.onEdit(edit)
+api.onMute(editMuted)
 api.onSettings(s => {
   const was = { mode: settings.mode, frame: settings.frame }
   applySettings(s)
@@ -351,7 +403,10 @@ api.onSettings(s => {
   // starts over from a fresh page.
   if (was.frame !== settings.frame || (was.mode === 'feed' && settings.frame === 'home')) newDeck([])
   if (was.mode === 'feed' || was.frame !== settings.frame) showFrame()
-  else schedule()
+  else {
+    schedule()
+    recheckCurrent()
+  }
 })
 api.onFeedState(({ canGoBack }) => { $('feedBack').disabled = !canGoBack })
 
@@ -387,13 +442,19 @@ function exposeDebug() {
       saved: current ? savedIds.has(current.id) : false,
       ratio: layers[visible].naturalHeight / layers[visible].naturalWidth,
       editing,
+      muting: tile.classList.contains('muting'),
       hovering,
+      curate: { hidden: settings.hidden.length, mutedWords: settings.mutedWords, skipSaved: settings.skipSaved, shape: settings.shape },
       status: $('status').hidden ? null : $('statusText').textContent,
     }),
     next: () => go(1),
     prev: () => go(-1),
     save,
     edit,
+    editMuted,
+    hide: () => current && api.hidePin(current.id),
+    kept: () => deck.filter(keeps).length,
+    titles: () => deck.map(p => p.title),
     hover: on => document.body.classList.toggle('hover', on),
   }
 }

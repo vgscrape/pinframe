@@ -5,6 +5,7 @@ const path = require('node:path')
 const { PIN_ID, toFeed, parseFeed, saveCandidates, gifOriginal, savedName, idFromSavedName } = require('./feed')
 const { classifyNavigation, pinFromImage, pinsFromGrid } = require('./live')
 const { iconPixels } = require('./icon')
+const { SHAPES } = require('./curate')
 
 // Each size is an area, given as the 2:3 tile that has it; the names follow iOS's widget sizes.
 // The tile takes each pin's own proportions at that area, so a landscape pin gets wider
@@ -37,9 +38,13 @@ const INTERVALS = [[10, '10 seconds'], [30, '30 seconds'], [120, '2 minutes'], [
 // frame is what the photo frame shows: 'home' for your home feed, 'boards' for the sources list.
 // feedBox is the feed tile's [width, height] after you resize it; null means the size preset.
 // feedAuto scrolls the live feed on its own every intervalSec.
+// Curate: hidden is pin ids you hid, oldest first; mutedWords skip pins whose title mentions them;
+// skipSaved leaves out pins already in your saved folder; shape is 'any', 'portrait' or 'landscape'.
 const DEFAULTS = {
   mode: 'frame', frame: 'boards', sources: [], size: 'medium', feedBox: null, feedAuto: false, intervalSec: 30, onTop: false, x: null, y: null,
+  hidden: [], mutedWords: [], skipSaved: false, shape: 'any',
 }
+const SHAPE_NAMES = { any: 'Any shape', portrait: 'Portrait and square', landscape: 'Landscape and square' }
 const IMAGE_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp' }
 
 const flag = name => process.argv.find(a => a.startsWith(`--${name}=`))?.slice(name.length + 3)
@@ -66,6 +71,8 @@ const settingsFile = () => path.join(app.getPath('userData'), 'settings.json')
 const saveDir = () => flag('save-dir') ?? (probe ? path.join(app.getPath('userData'), 'saved') : path.join(app.getPath('pictures'), 'Pinframe'))
 const openExternal = url => (probe ? events.emit('open', url) : shell.openExternal(url))
 
+const strings = list => (Array.isArray(list) ? list.filter(s => typeof s === 'string') : [])
+
 function loadSettings() {
   let stored
   try {
@@ -84,6 +91,10 @@ function loadSettings() {
     size: stored.size in SIZES ? stored.size : DEFAULTS.size,
     feedBox: Array.isArray(stored.feedBox) && stored.feedBox.length === 2 && stored.feedBox.every(Number.isFinite) ? stored.feedBox : null,
     intervalSec: INTERVALS.some(([sec]) => sec === stored.intervalSec) ? stored.intervalSec : DEFAULTS.intervalSec,
+    hidden: strings(stored.hidden),
+    mutedWords: strings(stored.mutedWords),
+    skipSaved: stored.skipSaved === true,
+    shape: SHAPES.includes(stored.shape) ? stored.shape : DEFAULTS.shape,
   }
 }
 
@@ -102,6 +113,10 @@ const rendererSettings = () => ({
   feedAuto: settings.feedAuto,
   sources: settings.sources,
   intervalSec: settings.intervalSec,
+  hidden: settings.hidden,
+  mutedWords: settings.mutedWords,
+  skipSaved: settings.skipSaved,
+  shape: settings.shape,
   radius: radius(),
   dev: !app.isPackaged,
 })
@@ -371,17 +386,51 @@ async function morePins() {
   }
 }
 
+// ---- curate ----
+
+function setCurate(patch) {
+  saveSettings(patch)
+  win.webContents.send('widget:settings', rendererSettings())
+}
+
+function hidePin(id) {
+  if (!PIN_ID.test(id) || settings.hidden.includes(id)) return
+  setCurate({ hidden: [...settings.hidden, id] })
+}
+
+function curateMenu() {
+  const n = settings.hidden.length
+  return {
+    label: 'Curate',
+    submenu: [
+      { label: "Skip pins you've saved", type: 'checkbox', checked: settings.skipSaved, click: item => setCurate({ skipSaved: item.checked }) },
+      { type: 'separator' },
+      ...SHAPES.map(shape => ({ label: SHAPE_NAMES[shape], type: 'radio', checked: settings.shape === shape, click: () => setCurate({ shape }) })),
+      { type: 'separator' },
+      {
+        label: settings.mutedWords.length ? `Muted words (${settings.mutedWords.length})…` : 'Muted words…',
+        click: () => { win.show(); if (settings.mode !== 'frame') setMode('frame'); win.webContents.send('widget:mute') },
+      },
+      { label: 'Unhide the last hidden pin', enabled: n > 0, click: () => setCurate({ hidden: settings.hidden.slice(0, -1) }) },
+      { label: n ? `Unhide all ${n} hidden pins` : 'No hidden pins', enabled: n > 0, click: () => setCurate({ hidden: [] }) },
+    ],
+  }
+}
+
 // ---- menus and tray ----
 
 const loginItem = () => ({ path: process.execPath, args: app.isPackaged ? [] : [app.getAppPath()] })
 
-function menuItems() {
+// pinId is the pin on the frame when the menu opened from it, which adds Hide this pin.
+function menuItems(pinId = null) {
   return [
+    ...(pinId ? [{ label: 'Hide this pin', click: () => hidePin(pinId) }, { type: 'separator' }] : []),
     { label: 'Your home feed', type: 'radio', checked: settings.mode === 'frame' && settings.frame === 'home', click: () => setMode('frame', 'home') },
     { label: 'Boards', type: 'radio', checked: settings.mode === 'frame' && settings.frame === 'boards', click: () => setMode('frame', 'boards') },
     { label: 'Live feed', type: 'radio', checked: settings.mode === 'feed', click: () => setMode('feed') },
     { type: 'separator' },
     { label: 'Edit boards…', click: () => { win.show(); setMode('frame', 'boards'); win.webContents.send('widget:edit') } },
+    curateMenu(),
     {
       label: 'Size',
       submenu: Object.keys(SIZES).map(size => ({
@@ -412,7 +461,7 @@ function menuItems() {
   ]
 }
 
-const menu = () => Menu.buildFromTemplate(menuItems())
+const menu = pinId => Menu.buildFromTemplate(menuItems(pinId))
 
 // 32px at scale 2 stays crisp in the tray at 125-200% display scaling.
 const trayIcon = () => nativeImage.createFromBuffer(iconPixels(32), { width: 32, height: 32, scaleFactor: 2 })
@@ -547,7 +596,12 @@ ipcMain.on('resize:end', () => {
   saveSettings({ feedBox: [width - PAD * 2, height - PAD * 2] })
 })
 
-ipcMain.on('menu:show', () => menu().popup({ window: win }))
+ipcMain.on('menu:show', (_e, pinId) => menu(typeof pinId === 'string' ? pinId : null).popup({ window: win }))
+ipcMain.on('pin:hide', (_e, id) => hidePin(id))
+ipcMain.handle('curate:muted', (_e, words) => {
+  setCurate({ mutedWords: strings(words).map(w => w.trim()).filter(Boolean) })
+  return rendererSettings()
+})
 ipcMain.on('widget:shown', (_e, state) => events.emit('shown', state))
 
 function start() {
@@ -583,7 +637,7 @@ function start() {
 
   if (probe) {
     require('./probe')({
-      app, win, mode: probe, flag, events, setSize, setMode, advanceFeed, feedView: () => feed,
+      app, win, mode: probe, flag, events, setSize, setMode, setCurate, advanceFeed, feedView: () => feed,
       homeView: () => home, setHomeUrl: url => { homeUrl = url },
     })
     return

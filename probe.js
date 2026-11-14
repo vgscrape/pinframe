@@ -1,5 +1,5 @@
 // `npm run smoke` and `npm run snap`: run the real widget against a live board and check it end to end.
-//   smoke  waits for a pin, saves, flips, drags, opens the live feed and comes back, resizes, shows
+//   smoke  waits for a pin, saves, flips, curates (hide, mute, shape), drags, opens the live feed and comes back, resizes, shows
 //          the home feed in the frame, prints a JSON report, exits 1 on any failed check
 //   snap   writes a PNG (--out=, plus --hover to show controls, --edit for the back face,
 //          --size=small|medium|large|xlarge, --mode=feed for the live feed)
@@ -9,7 +9,7 @@ const http = require('node:http')
 const path = require('node:path')
 const { parseFeed } = require('./feed')
 
-module.exports = async function runProbe({ app, win, mode, flag, events, setSize, setMode, advanceFeed, feedView, homeView, setHomeUrl }) {
+module.exports = async function runProbe({ app, win, mode, flag, events, setSize, setMode, setCurate, advanceFeed, feedView, homeView, setHomeUrl }) {
   const next = name => new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error(`no ${name} within 30s`)), 30_000)
     events.once(name, value => { clearTimeout(timeout); resolve(value) })
@@ -43,6 +43,7 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
       await firstShown
       if (process.argv.includes('--hover')) await js('window.dbg.hover(true)')
       if (process.argv.includes('--edit')) await js('window.dbg.edit()')
+      if (process.argv.includes('--mute')) await js('window.dbg.editMuted()')
       if (process.argv.includes('--then-feed')) {
         const loaded = next('feed-loaded')
         setMode('feed')
@@ -118,6 +119,40 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
     await js('window.dbg.next()')
     const second = await flipped
     await wait(resized)
+
+    // Curate. Hide by clicking the hover button with real input: top-left, radius * 0.45 in from the
+    // tile's corner (medium: 26px radius), plus half the 26px button, plus the 14px pad.
+    const at = 14 + Math.round(26 * 0.45) + 13
+    const click = (x, y) => {
+      for (const type of ['mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, button: 'left', clickCount: 1, x, y })
+    }
+    await js('window.dbg.hover(true)')
+    const hideTarget = await js('window.dbg.state().current.id')
+    const hidMovedOn = next('shown')
+    click(at, at)
+    const afterHide = await hidMovedOn
+    await js('window.dbg.hover(false)')
+    const hid = { target: hideTarget, nowShowing: afterHide.id, ...(await js('({ hidden: window.dbg.state().curate.hidden, kept: window.dbg.kept(), pins: window.dbg.state().pins })')) }
+    // Mute the longest title in the deck (many board pins are untitled): it leaves the kept count.
+    const title = (await js('window.dbg.titles()')).sort((a, b) => b.length - a.length)[0]
+    setCurate({ mutedWords: [title] })
+    await wait(resized)
+    const muted = { title, kept: await js('window.dbg.kept()') }
+    // Landscape only: whatever shows next is landscape or square, or Curate says there's nothing.
+    setCurate({ mutedWords: [], hidden: [], shape: 'landscape' })
+    const flippedShape = next('shown')
+    await js('window.dbg.next()')
+    const shaped = await Promise.race([flippedShape.then(() => 'shown'), until('curate status', () => js('window.dbg.state().status'), s => s?.startsWith('Curate'), 60_000).then(() => 'status', () => 'neither')])
+    const shapedState = await js('window.dbg.state()')
+    setCurate({ shape: 'any' })
+    await wait(resized)
+    const curated = {
+      hid,
+      muted,
+      shape: { outcome: shaped, ratio: shapedState.ratio, status: shapedState.status },
+      reset: await js('({ kept: window.dbg.kept(), pins: window.dbg.state().pins })'),
+    }
+    if (!(await js('window.dbg.state().current'))) await js('window.dbg.next()')
 
     // Drag 40px right and 30px down with input events, from a point given in window coordinates.
     let opened = null
@@ -234,6 +269,7 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
       bytes: saved.file ? fs.statSync(saved.file).size : 0,
       markedSaved: after.saved,
       second: second.id,
+      curated,
       fitted,
       dragged,
       draggedEditing,
@@ -251,6 +287,10 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
       report.bytes > 10_000 || `saved file too small or missing: ${JSON.stringify(saved)}`,
       report.markedSaved || 'pin not marked saved after Save',
       second.id !== first.id || 'next() showed the same pin',
+      (hid.nowShowing !== hid.target && hid.hidden === 1 && hid.kept === hid.pins - 1) || `clicking Hide gave ${JSON.stringify(hid)}`,
+      (muted.title && muted.kept < hid.kept) || `muting a title gave ${JSON.stringify(muted)}`,
+      (curated.shape.outcome === 'status' || curated.shape.ratio <= 1.1) || `landscape only showed a pin ${curated.shape.ratio.toFixed(2)} tall per wide`,
+      curated.reset.kept === curated.reset.pins || `clearing Curate keeps ${curated.reset.kept} of ${curated.reset.pins} pins`,
       (dragged.dx === 40 && dragged.dy === 30) || `drag moved the window by ${dragged.dx},${dragged.dy} instead of 40,30`,
       !opened || 'a drag also opened the pin',
       (draggedEditing.dx === 40 && draggedEditing.dy === 30) || `dragging the edit face moved it by ${draggedEditing.dx},${draggedEditing.dy}`,

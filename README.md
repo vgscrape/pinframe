@@ -6,6 +6,8 @@ A desktop widget for Windows that works like the iPhone photo widget, fed from P
 - **Boards** cycles through pins from public Pinterest boards and profiles.
 - **Live feed** shows Pinterest's own page inside the widget, for signing in and browsing. **▶** scrolls it a screenful at a time. Right-click an image and choose **Save image to Pictures** to keep a copy. Links to other sites open in your browser.
 
+**Curate** (right-click menu) controls what the frame shows, for boards and the home feed alike: skip pins you've already saved, show only portrait or only landscape pins (squares pass both), and mute words so pins whose title mentions them are skipped. Hover a pin and click the crossed-out eye in its top-left corner to hide it for good; right-clicking a pin also offers **Hide this pin**. Curate can unhide the last hidden pin or all of them.
+
 In the frame, click **Save** to download a pin's full-size image (animated if it's a GIF) to `Pictures\Pinframe`.
 
 ## Run

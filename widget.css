@@ -95,6 +95,26 @@ svg {
 }
 .layer.shown { opacity: 1; }
 
+/* Top-left, opposite the saved check, and only on hover like the rest of the chrome. */
+.hide-pin {
+  position: absolute;
+  top: calc(var(--radius) * 0.45);
+  left: calc(var(--radius) * 0.45);
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--hairline);
+  background: rgba(0, 0, 0, 0.35);
+  color: var(--paper);
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+.hide-pin svg { width: 14px; height: 14px; }
+body:hover .hide-pin, body.hover .hide-pin { opacity: 1; }
+
 .saved-mark {
   position: absolute;
   top: calc(var(--radius) * 0.45);
@@ -263,7 +283,12 @@ body.feed .grip:hover { color: var(--paper); }
   color: var(--back-fg);
 }
 
-#boards {
+/* The back face holds two forms; .muting on the tile picks the muted words one. */
+#mute { display: none; }
+.tile.muting #boards { display: none; }
+.tile.muting #mute { display: flex; }
+
+#boards, #mute {
   height: 100%;
   box-sizing: border-box;
   display: flex;
@@ -272,7 +297,7 @@ body.feed .grip:hover { color: var(--paper); }
   padding: calc(var(--step) * 4) calc(var(--step) * 3.5) calc(var(--step) * 3.5);
 }
 
-#boards label {
+#boards label, #mute label {
   font-size: 15px;
   font-weight: 600;
   line-height: 1.2;

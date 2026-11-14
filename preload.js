@@ -18,7 +18,9 @@ contextBridge.exposeInMainWorld('api', {
   resizeStart: () => ipcRenderer.send('resize:start'),
   resizeMove: (dx, dy) => ipcRenderer.send('resize:move', dx, dy),
   resizeEnd: () => ipcRenderer.send('resize:end'),
-  showMenu: () => ipcRenderer.send('menu:show'),
+  showMenu: pinId => ipcRenderer.send('menu:show', pinId),
+  hidePin: id => ipcRenderer.send('pin:hide', id),
+  setMuted: words => ipcRenderer.invoke('curate:muted', words),
   shown: state => ipcRenderer.send('widget:shown', state),
   setMode: mode => ipcRenderer.send('widget:mode', mode),
   feedBack: () => ipcRenderer.send('feed:back'),
@@ -27,5 +29,6 @@ contextBridge.exposeInMainWorld('api', {
   onFeedState: fn => ipcRenderer.on('feed:state', (_e, s) => fn(s)),
   onSaved: fn => ipcRenderer.on('widget:saved', (_e, s) => fn(s)),
   onEdit: fn => ipcRenderer.on('widget:edit', () => fn()),
+  onMute: fn => ipcRenderer.on('widget:mute', () => fn()),
   onSettings: fn => ipcRenderer.on('widget:settings', (_e, s) => fn(s)),
 })
