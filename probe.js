@@ -1,7 +1,7 @@
 // `npm run smoke` and `npm run snap`: run the real widget against a live board and check it end to end.
 //   smoke  waits for a pin, saves, flips, curates (hide, mute, shape), drags, opens the live feed and comes back, resizes, shows
-//          the home feed in the frame, prints a JSON report, exits 1 on any failed check
-//   snap   writes a PNG (--out=, plus --hover to show controls, --edit for the back face,
+//          the home feed and a search in the frame, prints a JSON report, exits 1 on any failed check
+//   snap   writes a PNG (--out=, plus --hover to show controls, --edit, --mute or --search for a back face,
 //          --size=small|medium|large|xlarge, --mode=feed for the live feed)
 const { desktopCapturer, screen } = require('electron')
 const fs = require('node:fs')
@@ -9,7 +9,7 @@ const http = require('node:http')
 const path = require('node:path')
 const { parseFeed } = require('./feed')
 
-module.exports = async function runProbe({ app, win, mode, flag, events, setSize, setMode, setCurate, advanceFeed, feedView, homeView, setHomeUrl }) {
+module.exports = async function runProbe({ app, win, mode, flag, events, setSize, setMode, setCurate, advanceFeed, feedView, homeView, setPinterestBase, setSearch, setHomeReloadScreens }) {
   const next = name => new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error(`no ${name} within 30s`)), 30_000)
     events.once(name, value => { clearTimeout(timeout); resolve(value) })
@@ -44,6 +44,7 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
       if (process.argv.includes('--hover')) await js('window.dbg.hover(true)')
       if (process.argv.includes('--edit')) await js('window.dbg.edit()')
       if (process.argv.includes('--mute')) await js('window.dbg.editMuted()')
+      if (process.argv.includes('--search')) await js('window.dbg.editSearch()')
       if (process.argv.includes('--then-feed')) {
         const loaded = next('feed-loaded')
         setMode('feed')
@@ -232,10 +233,15 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
     // Pinterest's markup, at /, adding a screenful each time it's scrolled near the bottom.
     const pins = parseFeed(fs.readFileSync(path.join(__dirname, 'test', 'fixtures', 'board.rss'), 'utf8'))
       .map(p => ({ ...p, image: p.image.replace('/736x/', '/236x/') }))
-    const server = http.createServer((req, res) => res.end(req.url === '/pins.json'
-      ? JSON.stringify(pins) : fs.readFileSync(path.join(__dirname, 'test', 'fixtures', 'grid.html'))))
+    // Every page address serves the stand-in grid, so it also stands in for search results; the
+    // addresses asked for are kept to check which page the frame read.
+    const pagesLoaded = []
+    const server = http.createServer((req, res) => {
+      if (req.url !== '/pins.json') pagesLoaded.push(req.url)
+      res.end(req.url === '/pins.json' ? JSON.stringify(pins) : fs.readFileSync(path.join(__dirname, 'test', 'fixtures', 'grid.html')))
+    })
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-    setHomeUrl(`http://127.0.0.1:${server.address().port}/`)
+    setPinterestBase(`http://127.0.0.1:${server.address().port}`)
     setMode('frame', 'boards')
     const closedOnLeave = homeView() === null
     const homeShown = next('shown')
@@ -250,6 +256,29 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
       await shown
     }
     const topped = await until('a second home feed batch', state, s => s.pins > firstBatch.pins)
+
+    // Past its screen limit the home feed reloads instead of scrolling deeper, where Pinterest's
+    // picks drift off your taste. A limit of 1 makes the next top-up reload.
+    setHomeReloadScreens(1)
+    const loadsBefore = pagesLoaded.filter(u => u === '/').length
+    for (let i = 0; i < 12 && pagesLoaded.filter(u => u === '/').length === loadsBefore; i++) {
+      const shown = next('shown')
+      await js('window.dbg.next()')
+      await shown
+      await wait(300)
+    }
+    const reloaded = pagesLoaded.filter(u => u === '/').length - loadsBefore
+    setHomeReloadScreens(8)
+
+    // A search reads Pinterest's results page for it, in the same frame.
+    const searchShown = next('shown')
+    setSearch('low poly')
+    await searchShown
+    const searched = await state()
+    const searchSwitched = next('shown')
+    setSearch('ps1 horror')
+    await searchSwitched
+    const switched = await state()
     server.close()
     const home = {
       signedOut: signedOut.status,
@@ -259,6 +288,9 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
       topped: topped.pins,
       unique: new Set(topped.deck).size === topped.deck.length,
       ad: topped.deck.includes('ad-one-tap'),
+      reloaded,
+      search: { frame: searched.frame, search: searched.search, pins: searched.pins, page: pagesLoaded.find(u => u.startsWith('/search/')) },
+      switched: { search: switched.search, pins: switched.pins, page: pagesLoaded.filter(u => u.startsWith('/search/')).at(-1) },
     }
 
     const report = {
@@ -319,6 +351,11 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
       home.topped === 20 || `after flipping to the end of the first batch the deck holds ${home.topped} pins, not 20`,
       home.unique || 'the home feed deck repeats a pin',
       !home.ad || 'the one-tap ad made it into the deck',
+      home.reloaded >= 1 || 'the home feed never reloaded past its screen limit',
+      (home.search.frame === 'search' && home.search.pins === 10 && home.search.page === '/search/pins/?q=low%20poly')
+        || `searching "low poly" gave ${JSON.stringify(home.search)}`,
+      (home.switched.search === 'ps1 horror' && home.switched.pins === 10 && home.switched.page === '/search/pins/?q=ps1%20horror')
+        || `a second search gave ${JSON.stringify(home.switched)}`,
     ].filter(c => c !== true)
     console.log(JSON.stringify({ ...report, failures }, null, 2))
     app.exit(failures.length ? 1 : 0)

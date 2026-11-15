@@ -9,6 +9,11 @@ const saveLabel = saveButton.querySelector('span')
 const REFRESH_MS = 30 * 60 * 1000
 // A trackpad swipe fires dozens of wheel events; this keeps one swipe to roughly one flip.
 const WHEEL_GAP_MS = 350
+// Your home feed and searches are read off a Pinterest page that never ends, unlike boards.
+const endless = () => settings.frame !== 'boards'
+// What a status message calls the frame's current page.
+const pageName = () => (settings.frame === 'search' ? `“${settings.search}”` : 'your home feed')
+
 // The home feed arrives a screenful at a time. Asking for the next one this many pins before the
 // end leaves time for its scroll and settle, even at the 10-second speed.
 const HOME_LOW_WATER = 5
@@ -50,7 +55,8 @@ async function start() {
 // The way out of a status message, when there is one.
 const EDIT = { label: 'Edit boards', run: () => edit() }
 const SIGN_IN = { label: 'Sign in', run: () => api.setMode('feed') }
-const RETRY = { label: 'Try again', run: () => showHome() }
+const RETRY = { label: 'Try again', run: () => showPage() }
+const NEW_SEARCH = { label: 'New search', run: () => editSearch() }
 
 function newDeck(pins) {
   deckId++
@@ -62,12 +68,12 @@ function newDeck(pins) {
 // The frame loads its pins the first time it's shown, so starting in live feed mode costs nothing.
 async function showFrame() {
   if (deck.length) return schedule()
-  if (settings.frame === 'home') return showHome()
+  if (endless()) return showPage()
   if (settings.sources.length === 0) return edit()
   const id = deckId
   showStatus('Loading pins…')
   const loaded = await api.loadFeeds(settings.sources)
-  if (id !== deckId) return // switched to the home feed while the boards loaded
+  if (id !== deckId) return // switched to the home feed or a search while the boards loaded
   problems = loaded.problems
   if (loaded.pins.length === 0) return showStatus(problems.join('\n') || 'These boards have no pins yet.', EDIT)
   newDeck(shuffle(loaded.pins))
@@ -75,20 +81,20 @@ async function showFrame() {
 }
 
 // Each batch is shuffled because the feed clusters lookalikes: a run of kitchens, then of cats.
-async function showHome() {
+async function showPage() {
   newDeck([])
   const id = deckId
-  showStatus('Loading your home feed…')
+  showStatus(settings.frame === 'search' ? `Searching for “${settings.search}”…` : 'Loading your home feed…')
   let batch
   try {
     batch = await api.homeMore()
   } catch (err) {
-    if (id === deckId) showStatus(`Couldn't load your home feed.\n${ipcReason(err)}`, RETRY)
+    if (id === deckId) showStatus(`Couldn't load ${pageName()}.\n${ipcReason(err)}`, RETRY)
     return
   }
   if (id !== deckId) return
-  if (!batch.signedIn) return showStatus('Sign in to Pinterest to see your home feed here.', SIGN_IN)
-  if (batch.pins.length === 0) return showStatus('No pins came up on your home feed.', RETRY)
+  if (!batch.signedIn) return showStatus(signInMessage(), SIGN_IN)
+  if (batch.pins.length === 0) return showStatus(`No pins came up for ${pageName()}.`, settings.frame === 'search' ? NEW_SEARCH : RETRY)
   deck = shuffle(batch.pins)
   await go(1)
 }
@@ -104,19 +110,22 @@ function topUp() {
     // Signed out since (or the session expired): stop on the reason rather than loop the old pins.
     newDeck([])
     clearTimeout(timer)
-    showStatus('Sign in to Pinterest to see your home feed here.', SIGN_IN)
+    showStatus(signInMessage(), SIGN_IN)
     return 0
   })().finally(() => { topping = null })
   return topping
 }
+
+const signInMessage = () => (settings.frame === 'search' ? 'Sign in to Pinterest to search from here.' : 'Sign in to Pinterest to see your home feed here.')
 
 // Pins still ahead in the home feed's deck that Curate lets through.
 const keptAhead = () => deck.slice(index + 1).filter(keeps).length
 
 async function refresh() {
   // The home feed is endless, so there's nothing to refetch; reloading its page brings Pinterest's
-  // newest picks to the top of what's still to come.
+  // newest picks to the top of what's still to come. A search's top results are already shown.
   if (settings.frame === 'home') return api.homeReload()
+  if (settings.frame === 'search') return
   if (settings.sources.length === 0 || deck.length === 0) return
   const id = deckId
   const loaded = await api.loadFeeds(settings.sources)
@@ -169,17 +178,17 @@ async function go(dir, topUps = 0) {
     renderSaved()
     schedule()
     api.shown({ id: pin.id })
-    if (settings.frame === 'home' && keptAhead() < HOME_LOW_WATER) topUp()
+    if (endless() && keptAhead() < HOME_LOW_WATER) topUp()
     return
   }
-  // The home feed is endless, so a run Curate filtered out is answered with the next screenful.
+  // The home feed and searches are endless, so a run Curate filtered out is answered with the next screenful.
   // Three screens with nothing kept is a sign the filters, not the feed, are the problem.
-  if (settings.frame === 'home' && curated && topUps < 3 && deck.length) {
+  if (endless() && curated && topUps < 3 && deck.length) {
     if (await topUp() && ticket === flipTicket) return go(dir, topUps + 1)
   }
   if (ticket !== flipTicket) return
   if (curated) return showStatus('Curate leaves nothing to show here.\nLoosen it from Curate in the right-click menu.')
-  showStatus('None of these pins would load.', settings.frame === 'home' ? RETRY : EDIT)
+  showStatus('None of these pins would load.', endless() ? RETRY : EDIT)
 }
 
 // After a Curate change, the pin on screen moves on if it no longer passes.
@@ -242,7 +251,7 @@ function showStatus(message, action = null) {
 function edit() {
   editing = true
   clearTimeout(timer)
-  tile.classList.remove('muting')
+  tile.classList.remove('muting', 'searching')
   $('sources').value = settings.sources.join('\n')
   $('problems').textContent = problems.join('\n')
   $('cancel').hidden = settings.sources.length === 0
@@ -254,15 +263,26 @@ function editMuted() {
   editing = true
   clearTimeout(timer)
   $('muted').value = settings.mutedWords.join('\n')
+  tile.classList.remove('searching')
   tile.classList.add('editing', 'muting')
   setTimeout(() => $('muted').focus(), 450)
+}
+
+function editSearch() {
+  editing = true
+  clearTimeout(timer)
+  $('query').value = settings.search
+  $('recent').replaceChildren(...settings.searches.map(q => Object.assign(document.createElement('option'), { value: q })))
+  tile.classList.remove('muting')
+  tile.classList.add('editing', 'searching')
+  setTimeout(() => $('query').select(), 450)
 }
 
 function closeEdit() {
   editing = false
   tile.classList.remove('editing')
-  // The muted words form stays put until the flip back has finished, so it doesn't swap mid-turn.
-  setTimeout(() => { if (!editing) tile.classList.remove('muting') }, 450)
+  // The muted words and search forms stay put until the flip back has finished, so they don't swap mid-turn.
+  setTimeout(() => { if (!editing) tile.classList.remove('muting', 'searching') }, 450)
   schedule()
 }
 
@@ -274,6 +294,15 @@ $('mute').addEventListener('submit', async e => {
   await api.setMuted(words)
 })
 $('muteCancel').addEventListener('click', closeEdit)
+$('search').addEventListener('submit', e => {
+  e.preventDefault()
+  const query = $('query').value.trim()
+  if (!query) return
+  closeEdit()
+  // The frame starts over on the new search when its settings come back through onSettings.
+  api.setSearch(query)
+})
+$('searchCancel').addEventListener('click', closeEdit)
 $('hidePin').addEventListener('click', () => { if (current) api.hidePin(current.id) })
 
 $('boards').addEventListener('submit', async e => {
@@ -322,7 +351,7 @@ $('feedFrame').addEventListener('click', () => api.setMode('frame'))
 document.addEventListener('keydown', e => {
   if (settings.mode === 'feed') return
   if (editing) {
-    if (e.key === 'Escape' && (settings.sources.length || tile.classList.contains('muting'))) closeEdit()
+    if (e.key === 'Escape' && (settings.sources.length || tile.classList.contains('muting') || tile.classList.contains('searching'))) closeEdit()
     return
   }
   if (e.key === 'ArrowRight') go(1)
@@ -360,7 +389,7 @@ grip.addEventListener('pointerdown', e => {
 // Press and drag anywhere on the tile, either face, moves the widget; press and release in place
 // on the pin opens it.
 tile.addEventListener('pointerdown', e => {
-  if (e.button !== 0 || e.target.closest('button, textarea, .grip')) return
+  if (e.button !== 0 || e.target.closest('button, textarea, input, .grip')) return
   const sx = e.screenX
   const sy = e.screenY
   let moved = false
@@ -387,7 +416,7 @@ tile.addEventListener('pointerdown', e => {
 })
 
 window.addEventListener('contextmenu', e => {
-  if (e.target.closest('textarea')) return
+  if (e.target.closest('textarea, input')) return
   e.preventDefault()
   const onPin = settings.mode === 'frame' && !editing && current && $('status').hidden
   api.showMenu(onPin ? current.id : null)
@@ -395,14 +424,16 @@ window.addEventListener('contextmenu', e => {
 
 api.onEdit(edit)
 api.onMute(editMuted)
+api.onSearch(editSearch)
 api.onSettings(s => {
-  const was = { mode: settings.mode, frame: settings.frame }
+  const was = { mode: settings.mode, frame: settings.frame, search: settings.search }
   applySettings(s)
   if (settings.mode !== 'frame') return schedule()
-  // Boards pick up where they were. The home feed's page closed when the frame left it, so it
-  // starts over from a fresh page.
-  if (was.frame !== settings.frame || (was.mode === 'feed' && settings.frame === 'home')) newDeck([])
-  if (was.mode === 'feed' || was.frame !== settings.frame) showFrame()
+  // Boards pick up where they were. The home feed's or search's page closed when the frame left it
+  // (or the search changed), so it starts over from a fresh page.
+  const newSearch = settings.frame === 'search' && was.search !== settings.search
+  if (was.frame !== settings.frame || newSearch || (was.mode === 'feed' && endless())) newDeck([])
+  if (was.mode === 'feed' || was.frame !== settings.frame || newSearch) showFrame()
   else {
     schedule()
     recheckCurrent()
@@ -435,6 +466,7 @@ function exposeDebug() {
       frame: settings.frame,
       feedTitle: $('feedTitle').textContent,
       sources: settings.sources,
+      search: settings.search,
       pins: deck.length,
       deck: deck.map(p => p.id),
       index,
@@ -443,6 +475,7 @@ function exposeDebug() {
       ratio: layers[visible].naturalHeight / layers[visible].naturalWidth,
       editing,
       muting: tile.classList.contains('muting'),
+      searching: tile.classList.contains('searching'),
       hovering,
       curate: { hidden: settings.hidden.length, mutedWords: settings.mutedWords, skipSaved: settings.skipSaved, shape: settings.shape },
       status: $('status').hidden ? null : $('statusText').textContent,
@@ -452,6 +485,7 @@ function exposeDebug() {
     save,
     edit,
     editMuted,
+    editSearch,
     hide: () => current && api.hidePin(current.id),
     kept: () => deck.filter(keeps).length,
     titles: () => deck.map(p => p.title),

@@ -71,6 +71,16 @@
           <button type="submit" class="solid" id="show">Show pins</button>
         </div>
       </form>
+      <form id="search">
+        <label for="query">Search Pinterest</label>
+        <p class="hint">The frame shows what Pinterest finds for this, ranked for your account.</p>
+        <input id="query" type="search" list="recent" spellcheck="false" autocomplete="off" placeholder="low poly" required>
+        <datalist id="recent"></datalist>
+        <div class="actions">
+          <button type="button" class="outline" id="searchCancel">Cancel</button>
+          <button type="submit" class="solid">Show pins</button>
+        </div>
+      </form>
       <form id="mute">
         <label for="muted">Muted words</label>
         <p class="hint">One per line. Pins whose title mentions any of them are skipped, plurals included. Untitled pins still show.</p>

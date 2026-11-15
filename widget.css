@@ -44,7 +44,7 @@ button {
   font: inherit;
   cursor: pointer;
 }
-button:focus-visible, textarea:focus-visible {
+button:focus-visible, textarea:focus-visible, input:focus-visible {
   outline: 2px solid var(--paper);
   outline-offset: 2px;
 }
@@ -283,12 +283,15 @@ body.feed .grip:hover { color: var(--paper); }
   color: var(--back-fg);
 }
 
-/* The back face holds two forms; .muting on the tile picks the muted words one. */
-#mute { display: none; }
-.tile.muting #boards { display: none; }
-.tile.muting #mute { display: flex; }
+/* The back face holds three forms; .muting or .searching on the tile picks which one shows. */
+#mute, #search { display: none; }
+.tile.muting #boards, .tile.searching #boards { display: none; }
+.tile.muting #mute, .tile.searching #search { display: flex; }
 
-#boards, #mute {
+/* The search form is one line; the buttons sit at the bottom like the other faces'. */
+#search .actions { margin-top: auto; }
+
+#boards, #mute, #search {
   height: 100%;
   box-sizing: border-box;
   display: flex;
@@ -297,7 +300,7 @@ body.feed .grip:hover { color: var(--paper); }
   padding: calc(var(--step) * 4) calc(var(--step) * 3.5) calc(var(--step) * 3.5);
 }
 
-#boards label, #mute label {
+#boards label, #mute label, #search label {
   font-size: 15px;
   font-weight: 600;
   line-height: 1.2;
@@ -317,10 +320,7 @@ body.feed .grip:hover { color: var(--paper); }
 }
 .problems:empty { display: none; }
 
-textarea {
-  flex: 1;
-  min-height: 0;
-  resize: none;
+textarea, input[type=search] {
   box-sizing: border-box;
   padding: calc(var(--step) * 2);
   border: 1px solid var(--field-rim);
@@ -330,8 +330,13 @@ textarea {
   font: 12px/1.5 var(--font);
   user-select: text;
 }
-textarea::placeholder { color: var(--back-muted); }
-textarea:focus-visible { outline-color: var(--back-fg); }
+textarea {
+  flex: 1;
+  min-height: 0;
+  resize: none;
+}
+textarea::placeholder, input[type=search]::placeholder { color: var(--back-muted); }
+textarea:focus-visible, input[type=search]:focus-visible { outline-color: var(--back-fg); }
 
 .actions {
   display: flex;

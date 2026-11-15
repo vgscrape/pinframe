@@ -34,14 +34,17 @@ const FEED_HOME = 'https://www.pinterest.com/'
 // Transparent margin around the tile for its CSS shadow: frameless transparent windows get no OS
 // shadow. --pad in widget.css must match.
 const PAD = 14
+// Recent searches kept for the menu and the search form's suggestions.
+const RECENT_SEARCHES = 6
 const INTERVALS = [[10, '10 seconds'], [30, '30 seconds'], [120, '2 minutes'], [600, '10 minutes']]
-// frame is what the photo frame shows: 'home' for your home feed, 'boards' for the sources list.
+// frame is what the photo frame shows: 'home' for your home feed, 'search' for Pinterest's results
+// for search, 'boards' for the sources list. searches is your recent searches, newest first.
 // feedBox is the feed tile's [width, height] after you resize it; null means the size preset.
 // feedAuto scrolls the live feed on its own every intervalSec.
 // Curate: hidden is pin ids you hid, oldest first; mutedWords skip pins whose title mentions them;
 // skipSaved leaves out pins already in your saved folder; shape is 'any', 'portrait' or 'landscape'.
 const DEFAULTS = {
-  mode: 'frame', frame: 'boards', sources: [], size: 'medium', feedBox: null, feedAuto: false, intervalSec: 30, onTop: false, x: null, y: null,
+  mode: 'frame', frame: 'boards', sources: [], search: '', searches: [], size: 'medium', feedBox: null, feedAuto: false, intervalSec: 30, onTop: false, x: null, y: null,
   hidden: [], mutedWords: [], skipSaved: false, shape: 'any',
 }
 const SHAPE_NAMES = { any: 'Any shape', portrait: 'Portrait and square', landscape: 'Landscape and square' }
@@ -85,7 +88,9 @@ function loadSettings() {
     ...DEFAULTS,
     ...stored,
     mode: stored.mode === 'feed' ? 'feed' : 'frame',
-    frame: stored.frame === 'home' ? 'home' : 'boards',
+    frame: stored.frame === 'home' || (stored.frame === 'search' && typeof stored.search === 'string' && stored.search) ? stored.frame : 'boards',
+    search: typeof stored.search === 'string' ? stored.search : '',
+    searches: strings(stored.searches).slice(0, RECENT_SEARCHES),
     feedAuto: stored.feedAuto === true,
     sources: Array.isArray(stored.sources) ? stored.sources.filter(s => typeof s === 'string') : [],
     size: stored.size in SIZES ? stored.size : DEFAULTS.size,
@@ -112,6 +117,8 @@ const rendererSettings = () => ({
   frame: settings.frame,
   feedAuto: settings.feedAuto,
   sources: settings.sources,
+  search: settings.search,
+  searches: settings.searches,
   intervalSec: settings.intervalSec,
   hidden: settings.hidden,
   mutedWords: settings.mutedWords,
@@ -187,9 +194,9 @@ function setMode(mode, frame = settings.frame) {
   if (mode === settings.mode && frame === settings.frame) return
   saveSettings({ mode, frame })
   showFeed(mode === 'feed')
-  // The hidden home page goes whenever the frame stops showing it; coming back loads it fresh,
-  // which also picks up a sign-in made in the live feed meanwhile.
-  if (mode !== 'frame' || frame !== 'home') closeHome()
+  // The hidden page reads either your home feed or a search, so any switch closes it; coming back
+  // loads it fresh, which also picks up a sign-in made in the live feed meanwhile.
+  closeHome()
   scheduleFeedScroll()
   resizeTo(anchored(win.getBounds(), windowSize()))
   win.webContents.send('widget:settings', rendererSettings())
@@ -303,13 +310,19 @@ const HOME_VIEW = [1280, 1600] // a desktop-sized page: about 58 pins on screen 
 const HOME_FPS = 10 // enough for the grid to lay out after a scroll; nobody watches these frames
 const HOME_SETTLE_MS = 2000 // after a scroll; new pins had all arrived within 2.5s when measured
 const HOME_SCROLLS = 4 // screens tried for one batch before handing back what there is
+// Past this many screens the home feed reloads instead of scrolling on. Measured on a real account
+// (2026-11-15): the first 17 screens were all on-taste, then unrelated trending pins (a singer's
+// memes) took over from screen 18; and a reload shared only 1 of its first 113 pins with the load
+// before, so reloading keeps the frame at the top of your feed without repeats. Search results
+// are ranked for the query all the way down, so search scrolls on.
+let homeReloadScreens = 8
 // Runs in Pinterest's page, which renders well after its load event: wait for your signed-in
 // header and the grid, or the signed-out header. Markers measured on a signed-in feed, 2026-10-30.
-const READ_GRID = `new Promise(resolve => {
+const readGrid = pathname => `new Promise(resolve => {
   const t0 = Date.now()
   const look = () => {
     const signedOut = document.querySelector('[data-test-id=unauth-header]') !== null
-    const signedIn = !signedOut && location.pathname === '/' && document.querySelector('[data-test-id=header]') !== null
+    const signedIn = !signedOut && location.pathname === ${JSON.stringify(pathname)} && document.querySelector('[data-test-id=header]') !== null
     const grid = document.querySelectorAll('[data-grid-item]')
     if (!signedOut && !(signedIn && grid.length) && Date.now() - t0 < 15000) return setTimeout(look, 500)
     resolve({ signedIn, items: [...grid].map(el => {
@@ -327,8 +340,9 @@ const READ_GRID = `new Promise(resolve => {
 
 let home = null
 let homeReady = null
-let homeUrl = FEED_HOME // the probe points this at a stand-in grid
+let pinterestBase = 'https://www.pinterest.com' // the probe points this at a stand-in grid
 const homeSeen = new Set()
+let homeDepth = 0 // screens scrolled since the page loaded
 let homeQueue = Promise.resolve()
 // Reads, scrolls and reloads take turns, so a reload never lands in the middle of a read.
 const onHome = job => (homeQueue = homeQueue.then(job, job))
@@ -347,7 +361,10 @@ function homePage() {
   }
   const wc = home.webContents
   // A failed load (offline) closes the page, so the next read starts it over.
-  homeReady ??= home.loadURL(homeUrl).catch(err => { closeHome(); throw err })
+  if (!homeReady) {
+    homeDepth = 0
+    homeReady = home.loadURL(pageUrl()).catch(err => { closeHome(); throw err })
+  }
   return homeReady.then(() => wc)
 }
 
@@ -363,17 +380,44 @@ function closeHome() {
   homeSeen.clear()
 }
 
+function setSearch(query) {
+  const search = query.trim()
+  if (!search) throw new Error('A search needs at least one word')
+  saveSettings({ search, searches: [search, ...settings.searches.filter(q => q.toLowerCase() !== search.toLowerCase())].slice(0, RECENT_SEARCHES) })
+  // Already on a search: setMode has nothing to switch, so the old search's page closes here and the
+  // frame starts over when the new settings arrive.
+  if (settings.mode === 'frame' && settings.frame === 'search') {
+    closeHome()
+    win.webContents.send('widget:settings', rendererSettings())
+  } else setMode('frame', 'search')
+}
+
+function openSearch() {
+  win.show()
+  if (settings.mode !== 'frame') setMode('frame')
+  win.webContents.send('widget:search')
+}
+
+// The hidden page's address: your home feed, or the search the frame is showing.
+const pageUrl = () => (settings.frame === 'search'
+  ? `${pinterestBase}/search/pins/?q=${encodeURIComponent(settings.search)}`
+  : `${pinterestBase}/`)
+
 // The next pins you haven't been shown, scrolling the page on when the ones it lists are all seen.
 async function morePins() {
   const wc = await homePage()
+  const pathname = new URL(pageUrl()).pathname
   wc.startPainting()
   try {
     for (let tries = 0; tries < HOME_SCROLLS; tries++) {
-      if (tries > 0) {
+      if (tries > 0 && settings.frame === 'home' && homeDepth >= homeReloadScreens) {
+        await reloadHome()
+      } else if (tries > 0) {
         await wc.executeJavaScript('scrollBy(0, innerHeight)')
+        homeDepth++
         await new Promise(r => setTimeout(r, HOME_SETTLE_MS))
       }
-      const page = await wc.executeJavaScript(READ_GRID)
+      const page = await wc.executeJavaScript(readGrid(pathname))
       if (!page.signedIn) return { signedIn: false, pins: [] }
       const fresh = pinsFromGrid(page.items).filter(p => !homeSeen.has(p.id))
       fresh.forEach(p => homeSeen.add(p.id))
@@ -426,9 +470,17 @@ function menuItems(pinId = null) {
   return [
     ...(pinId ? [{ label: 'Hide this pin', click: () => hidePin(pinId) }, { type: 'separator' }] : []),
     { label: 'Your home feed', type: 'radio', checked: settings.mode === 'frame' && settings.frame === 'home', click: () => setMode('frame', 'home') },
+    {
+      label: settings.search ? `Search: ${settings.search}` : 'Search…', type: 'radio', checked: settings.mode === 'frame' && settings.frame === 'search',
+      click: () => (settings.search ? setMode('frame', 'search') : openSearch()),
+    },
     { label: 'Boards', type: 'radio', checked: settings.mode === 'frame' && settings.frame === 'boards', click: () => setMode('frame', 'boards') },
     { label: 'Live feed', type: 'radio', checked: settings.mode === 'feed', click: () => setMode('feed') },
     { type: 'separator' },
+    { label: 'New search…', click: openSearch },
+    ...(settings.searches.length > 1
+      ? [{ label: 'Recent searches', submenu: settings.searches.filter(q => q !== settings.search).map(q => ({ label: q, click: () => setSearch(q) })) }]
+      : []),
     { label: 'Edit boards…', click: () => { win.show(); setMode('frame', 'boards'); win.webContents.send('widget:edit') } },
     curateMenu(),
     {
@@ -543,6 +595,7 @@ ipcMain.handle('pin:open', (_e, link) => {
 
 ipcMain.handle('home:more', () => onHome(morePins))
 ipcMain.on('home:reload', () => { if (home) onHome(reloadHome) })
+ipcMain.on('search:set', (_e, query) => { if (typeof query === 'string' && query.trim()) setSearch(query) })
 
 ipcMain.on('widget:fit', (_e, r) => {
   ratio = r
@@ -638,7 +691,8 @@ function start() {
   if (probe) {
     require('./probe')({
       app, win, mode: probe, flag, events, setSize, setMode, setCurate, advanceFeed, feedView: () => feed,
-      homeView: () => home, setHomeUrl: url => { homeUrl = url },
+      homeView: () => home, setPinterestBase: url => { pinterestBase = url }, setSearch,
+      setHomeReloadScreens: n => { homeReloadScreens = n },
     })
     return
   }

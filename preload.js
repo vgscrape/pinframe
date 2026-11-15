@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('api', {
   gifFor: image => ipcRenderer.invoke('pin:gif', image),
   homeMore: () => ipcRenderer.invoke('home:more'),
   homeReload: () => ipcRenderer.send('home:reload'),
+  setSearch: query => ipcRenderer.send('search:set', query),
   fit: ratio => ipcRenderer.send('widget:fit', ratio),
   openPin: link => ipcRenderer.invoke('pin:open', link),
   dragStart: () => ipcRenderer.send('drag:start'),
@@ -30,5 +31,6 @@ contextBridge.exposeInMainWorld('api', {
   onSaved: fn => ipcRenderer.on('widget:saved', (_e, s) => fn(s)),
   onEdit: fn => ipcRenderer.on('widget:edit', () => fn()),
   onMute: fn => ipcRenderer.on('widget:mute', () => fn()),
+  onSearch: fn => ipcRenderer.on('widget:search', () => fn()),
   onSettings: fn => ipcRenderer.on('widget:settings', (_e, s) => fn(s)),
 })

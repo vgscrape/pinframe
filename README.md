@@ -2,7 +2,8 @@
 
 A desktop widget for Windows that works like the iPhone photo widget, fed from Pinterest. Pick what it shows from the right-click menu:
 
-- **Your home feed** cycles through your own Pinterest recommendations, one pin at a time, in the photo frame. You need to be signed in (see below). Pinterest's home page runs hidden in the background and the frame reads the pins it lists. That page scrolls only when the frame is about to run out, so it moves through your feed at reading pace. Ads are left out.
+- **Your home feed** cycles through your own Pinterest recommendations, one pin at a time, in the photo frame. You need to be signed in (see below). Pinterest's home page runs hidden in the background and the frame reads the pins it lists. That page scrolls only when the frame is about to run out, and after 8 screens it reloads instead of going deeper, because further down Pinterest's picks drift away from your taste into whatever is trending. Ads are left out.
+- **Search** shows Pinterest's results for anything you type, like `low poly`, ranked for your account. Pick **New search…** from the right-click menu; your last few searches are under **Recent searches**. Needs you signed in, like the home feed.
 - **Boards** cycles through pins from public Pinterest boards and profiles.
 - **Live feed** shows Pinterest's own page inside the widget, for signing in and browsing. **▶** scrolls it a screenful at a time. Right-click an image and choose **Save image to Pictures** to keep a copy. Links to other sites open in your browser.
 
