@@ -50,66 +50,99 @@ test('shape filters let squares through either way', () => {
   assert.equal(shapeFits('landscape', 1.5), false)
 })
 
-const { learn, tasteVerdict, TASTE } = require('../curate')
-const towel = { id: '1', source: 'pinterest', tags: ['pinterest', 'Hair Towel Aesthetic', 'Bathroom Decor'] }
+const { learn, tasteVerdict, TASTE, commonWords, withoutCommon, memeish, tagWords } = require('../curate')
 const never = () => 0.999 // a random() that never lands inside a skip chance
-const always = () => 0
 
-test('each hide lowers the pin tags, skipping more, until they mute', () => {
-  let taste = {}
-  assert.equal(tasteVerdict(taste, towel, always), 'show')
-  taste = learn(taste, towel, -1)
-  assert.deepEqual(taste, { 'hair towel aesthetic': -1, 'bathroom decor': -1 })
-  // Two tags one down each: a 0.6 chance to skip.
-  assert.equal(tasteVerdict(taste, towel, () => 0.59), 'skip')
-  assert.equal(tasteVerdict(taste, towel, () => 0.61), 'show')
-  for (let i = 1; i < TASTE.hidesToMute; i++) taste = learn(taste, towel, -1)
-  assert.equal(tasteVerdict(taste, towel, never), 'mute')
+// Tags Pinterest gave caption memes on the home feed, 2026-11-16.
+const memeA = { id: 'a', source: 'home feed', title: '', tags: ['Funny Quotes', 'Relatable Quotes', 'Memes', 'Funny Tweets'] }
+const memeB = { id: 'b', source: 'home feed', title: '', tags: ['Entertaining Quotes', 'Pov Funny Quotes', 'Ice Spice Tweets'] }
+const memeC = { id: 'c', source: 'home feed', title: '', tags: ['Life Quotes', 'Memes', 'Quotes'] }
+const memeD = { id: 'd', source: 'home feed', title: '', tags: ['Funny Status Quotes', 'Student Humor', 'Funny Tweets'] }
+const sonic = { id: 's', source: 'home feed', title: '', tags: ['Sonic Fan Art', 'Dreamcast Blue', '90s Webcore'] }
+
+test('tags split into words, with plurals folded in and filler words dropped', () => {
+  assert.deepEqual(tagWords('Funny Tumblr Posts'), ['funny', 'tumblr', 'post'])
+  assert.deepEqual(tagWords('Pin Ideas For The Kitchen'), ['kitchen'])
+  assert.deepEqual(tagWords('#Zelda'), ['zelda'])
+  assert.deepEqual(tagWords('@halgalaz.bsky.social'), ['@halgalaz.bsky.social'])
+  assert.deepEqual(tagWords('Glass Mosaic'), ['glass', 'mosaic'])
 })
 
-test('one shared tag pulls a different pin down too', () => {
-  const taste = learn(learn({}, towel, -1), towel, -1)
-  const other = { id: '2', source: 'x', tags: ['Bathroom Decor', 'Tiles'] }
-  assert.equal(tasteVerdict(taste, other, () => 0.59), 'skip')
-  assert.equal(tasteVerdict(taste, other, () => 0.61), 'show')
+test('memes, tweets and quote cards are recognised by their tags or title', () => {
+  for (const pin of [memeA, memeB, memeC, memeD]) assert.equal(memeish(pin), true, pin.tags.join(', '))
+  assert.equal(memeish({ id: 'x', title: 'POV: you open the fridge', tags: [] }), true)
+  assert.equal(memeish({ id: 'x', title: '', tags: ['Funny Tumblr Posts'] }), true)
+  assert.equal(memeish(sonic), false)
+  // "Funny" alone also tags cartoons and profile pictures.
+  assert.equal(memeish({ id: 'x', title: '', tags: ['Funny Profile Picture', 'Swag Cartoon'] }), false)
+})
+
+test('skip memes leaves them out of the frame, and only when it is on', () => {
+  assert.equal(pinFilter({ skipMemes: true }, new Set(), never)(memeA), false)
+  assert.equal(pinFilter({ skipMemes: true }, new Set(), never)(sonic), true)
+  assert.equal(pinFilter({ skipMemes: false }, new Set(), never)(memeA), true)
+})
+
+test('memes with different tags add up word by word, until the kind is muted', () => {
+  let taste = {}
+  for (const pin of [memeA, memeB, memeC]) taste = learn(taste, pin, -1)
+  assert.equal(taste.quote, -3)
+  assert.equal(taste.meme, -2)
+  // A fourth meme with tags never hidden before is already mostly skipped...
+  assert.equal(tasteVerdict(taste, memeD, () => 0.85), 'skip')
+  // ...and one more hide puts two of its words at the floor, which mutes it.
+  taste = learn(taste, memeD, -1)
+  assert.equal(tasteVerdict(taste, memeD, never), 'mute')
+  // Nothing learned touches the Sonic art.
+  assert.equal(tasteVerdict(taste, sonic, () => 0), 'show')
+})
+
+test('one word at the floor only skips; it takes two to mute', () => {
+  let taste = {}
+  for (let i = 0; i < 5; i++) taste = learn(taste, { id: String(i), source: 's', tags: ['Aesthetic'] }, -1)
+  assert.equal(taste.aesthetic, -5)
+  assert.equal(tasteVerdict(taste, { id: 'z', source: 's', tags: ['Aesthetic Room'] }, never), 'show')
+  assert.equal(tasteVerdict(taste, { id: 'z', source: 's', tags: ['Aesthetic Room'] }, () => 0.5), 'skip')
 })
 
 test('the source tag never learns, so hiding never silences a whole source', () => {
   let taste = {}
   for (let i = 0; i < 10; i++) taste = learn(taste, { id: 'x', source: 'r/Art', tags: ['r/Art'] }, -1)
   assert.deepEqual(taste, {})
-  assert.equal(tasteVerdict(taste, { id: 'y', source: 'r/Art', tags: ['r/Art', 'u/someone'] }, never), 'show')
 })
 
-test('saving gives a tag back, up to a ceiling', () => {
-  let taste = learn({}, towel, -1)
-  taste = learn(taste, towel, 1)
+test('a poster learns as one word, so an artist can be learned', () => {
+  let taste = {}
+  for (const id of ['1', '2', '3']) taste = learn(taste, { id, source: 'r/Art', tags: ['r/Art', 'u/someone', 'Castle'] }, -1)
+  assert.equal(taste['u/someone'], -3)
+  assert.equal(tasteVerdict(taste, { id: '4', source: 'r/Art', tags: ['r/Art', 'u/someone', 'Castle'] }, never), 'mute')
+})
+
+test('saving gives words back, up to a ceiling', () => {
+  let taste = learn({}, sonic, -1)
+  taste = learn(taste, sonic, 1)
   assert.deepEqual(taste, {})
-  for (let i = 0; i < 5; i++) taste = learn(taste, towel, 1)
-  assert.equal(taste['bathroom decor'], TASTE.maxCredit)
+  for (let i = 0; i < 5; i++) taste = learn(taste, sonic, 1)
+  assert.equal(taste.sonic, TASTE.maxCredit)
 })
 
 test('muted words also mute matching tags', () => {
-  const keep = pinFilter({ mutedWords: ['bathroom decor'] }, new Set(), never)
-  assert.equal(keep(towel), false)
+  const keep = pinFilter({ mutedWords: ['dreamcast blue'] }, new Set(), never)
+  assert.equal(keep(sonic), false)
   assert.equal(keep({ id: '3', title: 'Kitchen', tags: [] }), true)
 })
 
-const { commonTags, withoutCommon } = require('../curate')
-
-test('a tag on more than a fifth of what is loaded is common, and hiding ignores it', () => {
+test('a word on more than a fifth of what is loaded is common, and hiding ignores it', () => {
   const pins = [...Array(30)].map((_, i) => ({ id: String(i), source: 's', tags: ['s', '#Art', i < 3 ? '#zelda' : `#x${i}`] }))
-  const common = commonTags(pins)
-  assert.deepEqual([...common].sort(), ['#art', 's'])
-  assert.deepEqual(withoutCommon(pins[0], common).tags, ['#zelda'])
+  const common = commonWords(pins)
+  assert.deepEqual([...common], ['art'])
+  assert.deepEqual(withoutCommon(pins[0], common).tags, ['zelda'])
   let taste = {}
-  for (let i = 0; i < 3; i++) taste = learn(taste, withoutCommon(pins[0], common), -1)
-  assert.deepEqual(taste, { '#zelda': -3 })
-  // Another art post without #zelda still shows.
-  assert.equal(tasteVerdict(taste, pins[10], never, common), 'show')
-  assert.equal(tasteVerdict(taste, pins[1], never, common), 'mute')
+  for (const pin of pins.slice(0, 3)) taste = learn(taste, withoutCommon(pin, common), -1)
+  assert.deepEqual(taste, { zelda: -3 })
+  assert.equal(tasteVerdict(taste, pins[10], () => 0, common), 'show')
 })
 
 test('too little loaded to call anything common', () => {
-  assert.equal(commonTags([{ id: '1', tags: ['a'] }]).size, 0)
+  assert.equal(commonWords([{ id: '1', tags: ['a'] }]).size, 0)
 })

@@ -46,11 +46,11 @@ let problems = [] // feed errors from the last load, shown on the edit face
 let keeps = () => true
 let keepsSure = () => true
 
-// Tags on a big share of what's loaded (#art on an art feed) say nothing about what kind of
+// Words on a big share of what's loaded (art, on an art feed) say nothing about what kind of
 // picture it is, so hiding neither learns them nor holds them against a pin.
 let common = new Set()
 function rebuildFilters() {
-  common = curate.commonTags(allPins)
+  common = curate.commonWords(allPins)
   keeps = curate.pinFilter(settings, savedIds, Math.random, common)
   keepsSure = curate.pinFilter(settings, savedIds, () => 1, common)
 }
@@ -211,15 +211,23 @@ async function refresh() {
 }
 
 // Pinterest's picture tags, for pins that have them (numeric ids). They land on the pin object
-// itself, so every deck holding it sees them.
+// itself, so every deck holding it sees them. A picture already on screen that its tags now rule
+// out (a meme, a muted tag) moves on.
+const tagLoads = new Map() // pin id -> the request for its tags
 function loadTags(pin) {
-  if (pin.tagsLoaded || !/^\d+$/.test(pin.id)) return
-  pin.tagsLoaded = true
-  api.tagsFor(pin.id).then(tags => {
-    pin.tags = [...new Set([...(pin.tags ?? []), ...tags])]
-    if (single.current === pin) renderTags()
-  }, () => { pin.tagsLoaded = false })
+  if (!/^\d+$/.test(pin.id)) return Promise.resolve()
+  if (!tagLoads.has(pin.id)) {
+    tagLoads.set(pin.id, api.tagsFor(pin.id).then(tags => {
+      pin.tags = [...new Set([...(pin.tags ?? []), ...tags])]
+      if (single.current === pin) renderTags()
+      for (const cell of cells()) if (cell.current === pin && !keepsSure(pin)) go(cell, 1)
+    }, () => { tagLoads.delete(pin.id) }))
+  }
+  return tagLoads.get(pin.id)
 }
+// How long a flip waits for a pin's tags before judging it without them. Tags are fetched a second
+// apart and asked for a few pins ahead, so they're usually in hand already.
+const TAG_WAIT_MS = 1500
 
 async function go(cell, dir, topUps = 0) {
   const ticket = ++cell.ticket
@@ -233,6 +241,8 @@ async function go(cell, dir, topUps = 0) {
     deck.index = (deck.index + dir + deck.pins.length) % deck.pins.length
     const pin = deck.pins[deck.index]
     if (elsewhere.has(pin.id)) continue
+    await Promise.race([loadTags(pin), new Promise(r => setTimeout(r, TAG_WAIT_MS))])
+    if (ticket !== cell.ticket) return
     if (!keeps(pin)) {
       curated++
       continue
@@ -617,7 +627,7 @@ function exposeDebug() {
       muting: tile.classList.contains('muting'),
       searching: tile.classList.contains('searching'),
       hovering,
-      curate: { hidden: settings.hidden.length, mutedWords: settings.mutedWords, skipSaved: settings.skipSaved, shape: settings.shape, taste: settings.taste },
+      curate: { hidden: settings.hidden.length, mutedWords: settings.mutedWords, skipSaved: settings.skipSaved, skipMemes: settings.skipMemes, shape: settings.shape, taste: settings.taste },
       status: $('status').hidden ? null : $('statusText').textContent,
     }),
     next: () => go(focus, 1),

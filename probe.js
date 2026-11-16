@@ -185,12 +185,16 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
     const pinterestTags = await js(`window.api.tagsFor('424605071146230977')`)
     setCurate({ taste: {} })
     await js(`window.api.hidePin({ id: '9990001', source: 'probe', tags: ['probe', 'Hair Towel Aesthetic'] })`)
-    await wait(300)
-    const learned = (await js('window.dbg.state()')).curate.taste
+    // The hide asks Pinterest for this id's tags first (none, it's made up), a second's queue at most.
+    const learned = await until('a hide to learn', () => js('window.dbg.state().curate.taste'), t => Object.keys(t).length > 0, 15_000)
+    // Hidden before its tags were fetched: the hide waits for Pinterest's tags and learns from those.
+    setCurate({ taste: {} })
+    await js(`window.api.hidePin({ id: '424605071146230977', source: 'probe', tags: [] })`)
+    const learnedLate = await until('a hide to learn fetched tags', () => js('window.dbg.state().curate.taste'), t => Object.keys(t).length > 0, 15_000)
     setCurate({ taste: {}, hidden: [] })
     await js(`window.dbg.useSources(['pinterest/home-decor'])`)
     await wait(resized)
-    const sources = { sourced, grid: gridState, gridHid: gridHid.id, singleAgain, pinterestTags, learned }
+    const sources = { sourced, grid: gridState, gridHid: gridHid.id, singleAgain, pinterestTags, learned, learnedLate }
 
     // Drag 40px right and 30px down with input events, from a point given in window coordinates.
     let opened = null
@@ -370,7 +374,8 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
       sources.gridHid !== gridTarget || 'hiding a square left its picture there',
       Math.abs(sources.singleAgain.tile - sources.singleAgain.pin) < 0.03 || `back to one at a time, tile ${sources.singleAgain.tile.toFixed(3)} vs pin ${sources.singleAgain.pin.toFixed(3)}`,
       sources.pinterestTags.length > 0 || 'Pinterest gave no picture tags for a numeric pin',
-      JSON.stringify(sources.learned) === JSON.stringify({ 'hair towel aesthetic': -1 }) || `a hide taught ${JSON.stringify(sources.learned)}`,
+      JSON.stringify(sources.learned) === JSON.stringify({ hair: -1, towel: -1, aesthetic: -1 }) || `a hide taught ${JSON.stringify(sources.learned)}`,
+      (sources.learnedLate.towel === -1 && sources.learnedLate.hair === -1) || `a hide before its tags arrived taught ${JSON.stringify(sources.learnedLate)}`,
       (dragged.dx === 40 && dragged.dy === 30) || `drag moved the window by ${dragged.dx},${dragged.dy} instead of 40,30`,
       !opened || 'a drag also opened the pin',
       (draggedEditing.dx === 40 && draggedEditing.dy === 30) || `dragging the edit face moved it by ${draggedEditing.dx},${draggedEditing.dy}`,

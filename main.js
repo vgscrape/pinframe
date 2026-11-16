@@ -42,13 +42,14 @@ const INTERVALS = [[10, '10 seconds'], [30, '30 seconds'], [120, '2 minutes'], [
 // feedBox is the feed tile's [width, height] after you resize it; null means the size preset.
 // feedAuto scrolls the live feed on its own every intervalSec.
 // Curate: hidden is pin ids you hid, oldest first; mutedWords skip pins whose title mentions them;
-// skipSaved leaves out pins already in your saved folder; shape is 'any', 'portrait' or 'landscape';
+// skipSaved leaves out pins already in your saved folder; skipMemes leaves out pins whose tags or
+// title call them memes, quotes or tweets (on unless you turn it off); shape is 'any', 'portrait' or 'landscape';
 // taste is what hiding and saving taught it, tag -> points (see curate.js).
 // layout 'grid' shows four at once; gridMix 'sources' gives each square its own source, 'mixed'
 // draws all four from one shuffled deck.
 const DEFAULTS = {
   mode: 'frame', frame: 'boards', sources: [], search: '', searches: [], size: 'medium', feedBox: null, feedAuto: false, intervalSec: 30, onTop: false, x: null, y: null,
-  hidden: [], mutedWords: [], skipSaved: false, shape: 'any', taste: {}, layout: 'single', gridMix: 'mixed',
+  hidden: [], mutedWords: [], skipSaved: false, skipMemes: true, shape: 'any', taste: {}, layout: 'single', gridMix: 'mixed',
 }
 // The grid is a square holding about twice the size's area, so each square is half a single pin.
 const GRID_AREA = 2
@@ -104,6 +105,7 @@ function loadSettings() {
     hidden: strings(stored.hidden),
     mutedWords: strings(stored.mutedWords),
     skipSaved: stored.skipSaved === true,
+    skipMemes: stored.skipMemes !== false,
     shape: SHAPES.includes(stored.shape) ? stored.shape : DEFAULTS.shape,
     taste: stored.taste && typeof stored.taste === 'object'
       ? Object.fromEntries(Object.entries(stored.taste).filter(([, w]) => Number.isFinite(w))) : {},
@@ -132,6 +134,7 @@ const rendererSettings = () => ({
   hidden: settings.hidden,
   mutedWords: settings.mutedWords,
   skipSaved: settings.skipSaved,
+  skipMemes: settings.skipMemes,
   shape: settings.shape,
   taste: settings.taste,
   layout: settings.layout,
@@ -458,11 +461,16 @@ function setCurate(patch) {
 const pinFrom = p => ({ id: String(p?.id ?? ''), source: String(p?.source ?? ''), tags: strings(p?.tags) })
 let lastHidden = null // the last hidden pin, so unhiding it can give its tags back
 
-function hidePin(raw) {
+// A pin hidden the moment it appears may not have its Pinterest tags yet, and then the hide would
+// teach nothing. It's hidden at once and learned from when they arrive.
+async function hidePin(raw) {
   const pin = pinFrom(raw)
   if (!PIN_ID.test(pin.id) || settings.hidden.includes(pin.id)) return
-  lastHidden = pin
-  setCurate({ hidden: [...settings.hidden, pin.id], taste: learn(settings.taste, pin, -1) })
+  setCurate({ hidden: [...settings.hidden, pin.id] })
+  const fetched = await tagsFor(pin.id).catch(() => [])
+  const full = { ...pin, tags: [...new Set([...pin.tags, ...fetched])] }
+  lastHidden = full
+  setCurate({ taste: learn(settings.taste, full, -1) })
 }
 
 function unhideLast() {
@@ -489,6 +497,7 @@ function curateMenu() {
   return {
     label: 'Curate',
     submenu: [
+      { label: 'Skip memes and text posts', type: 'checkbox', checked: settings.skipMemes, click: item => setCurate({ skipMemes: item.checked }) },
       { label: "Skip pins you've saved", type: 'checkbox', checked: settings.skipSaved, click: item => setCurate({ skipSaved: item.checked }) },
       { type: 'separator' },
       ...SHAPES.map(shape => ({ label: SHAPE_NAMES[shape], type: 'radio', checked: settings.shape === shape, click: () => setCurate({ shape }) })),
@@ -722,7 +731,10 @@ function tagsFor(id) {
     await new Promise(r => setTimeout(r, TAG_GAP_MS))
     if (!res.ok) return []
     const pin = (await res.json()).resource_response?.data
-    const tags = (pin?.pin_join?.visual_annotation ?? []).filter(t => typeof t === 'string').slice(0, 8)
+    // Pinterest has no picture tags for about a quarter of pins (often fresh uploads); the uploader's
+    // own hashtags in the description fill in.
+    const hashtags = [...String(pin?.description ?? '').matchAll(/#([p{L}p{N}_]{2,40})/gu)].map(m => `#${m[1].toLowerCase()}`)
+    const tags = [...(pin?.pin_join?.visual_annotation ?? []).filter(t => typeof t === 'string').slice(0, 8), ...new Set(hashtags)].slice(0, 14)
     pinTags.set(id, tags)
     saveTagsSoon()
     return tags

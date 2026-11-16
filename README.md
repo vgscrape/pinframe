@@ -9,11 +9,11 @@ A desktop widget for Windows that works like the iPhone photo widget, fed from P
 
 **Layout** (right-click menu) shows one picture at a time, or four in a 2×2 square: mixed from everything, or one source per square. One square changes each interval.
 
-**Curate** (right-click menu) controls what the frame shows, for every source: skip pins you've already saved, show only portrait or only landscape pins (squares pass both), and mute words so pins whose title or tags mention them are skipped.
+**Curate** (right-click menu) controls what the frame shows, for every source: skip memes and text posts (on by default; it goes by tags and titles like Memes, Quotes, Tweets, Relatable), skip pins you've already saved, show only portrait or only landscape pins (squares pass both), and mute words so pins whose title or tags mention them are skipped.
 
 Hovering a pin shows its tags under it: Pinterest's own picture tags for home feed and profile pins, the subreddit and poster for Reddit, the artist for DeviantArt, the post's tags on Tumblr, the poster and hashtags on Bluesky. Click a tag to mute it; right-click a pin for **Mute** with all its tags.
 
-Click the crossed-out eye in a pin's top-left corner (or **Hide this pin** on right-click) to hide it for good. Hiding also teaches it: each hide marks the pin's tags down, pins with marked-down tags show up less, and a tag hidden three times stops showing at all. Tags on more than a fifth of what's loaded (like #art on an art feed) don't count, since they say nothing about the kind of picture. Saving marks tags back up. Curate can unhide the last hidden pin or all of them, and forget what hiding learned.
+Click the crossed-out eye in a pin's top-left corner (or **Hide this pin** on right-click) to hide it for good. Hiding also teaches it, word by word, since tags vary ("Funny Quotes", "Relatable Quotes"): each hide marks down every word in the pin's tags, pins with marked-down words show up less, and once two of a pin's words have been hidden three times it stops showing. A pin hidden before its tags arrive waits for them, so the hide still counts. Words on more than a fifth of what's loaded (like art on an art feed) don't count, since they say nothing about the kind of picture. Saving marks tags back up. Curate can unhide the last hidden pin or all of them, and forget what hiding learned.
 
 In the frame, click **Save** to download a pin's full-size image (animated if it's a GIF) to `Pictures\Pinframe`.
 
