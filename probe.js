@@ -161,11 +161,13 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
     }
     if (!(await js('window.dbg.state().current'))) await js('window.dbg.next()')
 
-    // More sources: a subreddit and a DeviantArt search beside the board, read live. The page has to
-    // be able to draw their images too, which its content policy decides.
-    const mixedSources = ['pinterest/home-decor', 'r/ImaginaryLandscapes', 'da: concept art']
+    // More sources: a Tumblr blog, a Bluesky feed, a subreddit and a DeviantArt search beside the
+    // board, read live. The page has to be able to draw their images too, which its content policy
+    // decides; the first four sources get a square each below, so those four are checked on screen.
+    const bskyFeed = 'https://bsky.app/profile/did:plc:y7crv2yh74s7qhmtx3mvbgv5/feed/art-new'
+    const mixedSources = ['pinterest/home-decor', 'tumblr: staff', bskyFeed, 'r/ImaginaryLandscapes', 'da: concept art']
     const sourced = await js(`window.dbg.useSources(${JSON.stringify(mixedSources)})`)
-    // Four at a time, one source per square: three sources, so the fourth square repeats the first.
+    // Four at a time, one source per square: five sources, so the first four get a square.
     setLayout('grid', 'sources')
     const gridCells = await until('four squares', () => js('window.dbg.state().cells'), c => c.length === 4 && c.every(Boolean), 60_000)
     await wait(resized)
@@ -359,10 +361,10 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
       (muted.title && muted.kept < hid.kept) || `muting a title gave ${JSON.stringify(muted)}`,
       (curated.shape.outcome === 'status' || curated.shape.ratio <= 1.1) || `landscape only showed a pin ${curated.shape.ratio.toFixed(2)} tall per wide`,
       curated.reset.kept === curated.reset.pins || `clearing Curate keeps ${curated.reset.kept} of ${curated.reset.pins} pins`,
-      (sourced.bySource['r/ImaginaryLandscapes'] > 0 && sourced.bySource['DeviantArt: concept art'] > 0 && sourced.bySource['pinterest/home-decor'] > 0)
-        || `loading the three sources gave ${JSON.stringify(sourced)}`,
-      sources.grid.decks === 3 || `one source per square made ${sources.grid.decks} decks, not 3`,
-      new Set(sources.grid.cells.map(c => c.source)).size === 3 || `the four squares show sources ${JSON.stringify(sources.grid.cells.map(c => c.source))}`,
+      ['pinterest/home-decor', 'tumblr/staff', 'bsky feed/art-new', 'r/ImaginaryLandscapes', 'DeviantArt: concept art'].every(s => sourced.bySource[s] > 0)
+        || `loading the five sources gave ${JSON.stringify(sourced)}`,
+      sources.grid.decks === 5 || `one source per square made ${sources.grid.decks} decks, not 5`,
+      new Set(sources.grid.cells.map(c => c.source)).size === 4 || `the four squares show sources ${JSON.stringify(sources.grid.cells.map(c => c.source))}`,
       sources.grid.decoded.every(Boolean) || `a square's image didn't draw: ${JSON.stringify(sources.grid.decoded)}`,
       sources.grid.window.width === sources.grid.window.height || `the grid window is ${sources.grid.window.width}x${sources.grid.window.height}, not square`,
       sources.gridHid !== gridTarget || 'hiding a square left its picture there',

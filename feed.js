@@ -5,6 +5,13 @@
 //               Reddit answers 429 to anything faster than about one request every few seconds.
 //   DeviantArt  RSS search (backend.deviantart.com/rss.xml?q=...): 60 deviations with the full image
 //               in media:content. Its tag: search ignores the tag, so words are searched as text.
+//   Tumblr      RSS for a blog (<blog>.tumblr.com/rss): the 20 newest posts, images in the post HTML
+//               at 640px, tags as <category>. Tag pages have no feed, so it's blogs only.
+//   Bluesky     its public API (public.api.bsky.app), JSON rather than a feed: an account's posts
+//               with media, or a custom feed someone built (Artists: Trending and the like). Posts
+//               carry hashtags and adult-content labels; labelled posts are left out. Search needs
+//               an account, so it's accounts and feeds only.
+//   Instagram and X have no public feed at all; everything there needs a login.
 // Every pin comes out as { id, link, title, image, source, tags }; Reddit and DeviantArt ids are
 // prefixed so they can't collide with Pinterest's.
 
@@ -15,11 +22,33 @@ const PIN_ID = /^[A-Za-z0-9_-]+$/
 const SITE_PAGES = new Set(['pin', 'search', 'ideas', 'today', 'explore', 'settings', 'business', 'videos'])
 
 const DEVIANT_RSS = 'https://backend.deviantart.com/rss.xml?type=deviation&q='
+const BSKY = 'https://public.api.bsky.app/xrpc'
+
+const blueskyAuthor = actor => ({
+  kind: 'bluesky', url: `${BSKY}/app.bsky.feed.getAuthorFeed?actor=${encodeURIComponent(actor)}&filter=posts_with_media&limit=50`, label: `bsky/${actor}`,
+})
+// A custom feed is addressed by its maker's DID. A feed link usually names a handle instead, which
+// main.js resolves first; then blueskyFeedUrl gives the address.
+const blueskyFeedUrl = (did, rkey) => `${BSKY}/app.bsky.feed.getFeed?feed=${encodeURIComponent(`at://${did}/app.bsky.feed.generator/${rkey}`)}&limit=50`
+const blueskyFeed = (actor, rkey) => ({
+  kind: 'bluesky', actor, rkey, url: actor.startsWith('did:') ? blueskyFeedUrl(actor, rkey) : null, label: `bsky feed/${rkey}`,
+})
 
 function toFeed(input) {
   const raw = input.trim()
   const reddit = raw.match(/^(?:https?:\/\/(?:[a-z]+\.)?reddit\.com)?\/?r\/([A-Za-z0-9_]{2,21})\b/i)
   if (reddit) return { kind: 'reddit', url: `https://www.reddit.com/r/${reddit[1]}/.rss`, label: `r/${reddit[1]}` }
+  if (/tumblr\.com\/(tagged|search)\//i.test(raw)) throw new Error(`Tumblr tag pages have no feed. Paste a blog instead, like tumblr: staff`)
+  const tumblr = raw.match(/^(?:tumblr:\s*([a-z0-9-]{1,32})|(?:https?:\/\/)?(?:www\.tumblr\.com\/(?!tagged\/|search\/)([a-z0-9-]{1,32})|([a-z0-9-]{1,32})\.tumblr\.com))(?![\w.-])/i)
+  if (tumblr) {
+    const blog = (tumblr[1] ?? tumblr[2] ?? tumblr[3]).toLowerCase()
+    return { kind: 'tumblr', url: `https://${blog}.tumblr.com/rss`, label: `tumblr/${blog}` }
+  }
+  if (/instagram\.com/i.test(raw)) throw new Error(`Instagram has no public feed to read without signing in: ${raw}`)
+  if (/(^|\/\/|\.)(x|twitter)\.com\//i.test(raw)) throw new Error(`X has no public feed to read without signing in: ${raw}`)
+  const bsky = raw.match(/^(?:https?:\/\/)?bsky\.app\/profile\/([^/\s]+)(?:\/feed\/([A-Za-z0-9_-]+))?/i)
+    ?? raw.match(/^(?:bsky|bluesky):\s*@?([^/\s]+)$/i)
+  if (bsky) return bsky[2] ? blueskyFeed(bsky[1], bsky[2]) : blueskyAuthor(bsky[1])
   const words = raw.match(/^(?:da|deviantart):\s*(.+)$/i)
   if (words) return { kind: 'deviantart', url: DEVIANT_RSS + encodeURIComponent(words[1].trim()), label: `DeviantArt: ${words[1].trim()}` }
   let path = raw.replace(/^@/, '')
@@ -98,7 +127,43 @@ function parseDeviant(xml, source) {
   })
 }
 
-const PARSERS = { pinterest: parseFeed, reddit: parseReddit, deviantart: parseDeviant }
+// Each image in a post is its own picture, numbered after the post id. Text-only posts are left out.
+function parseTumblr(xml, source) {
+  const items = xml.match(/<item>[\s\S]*?<\/item>/g) ?? []
+  return items.flatMap(item => {
+    const link = text(item, 'link')
+    const post = link.match(/\/post\/(\d+)/)?.[1]
+    if (!post) return []
+    const images = [...text(item, 'description').matchAll(/<img[^>]*\ssrc="(https:\/\/\d+\.media\.tumblr\.com\/[^"]+)"/g)].map(m => m[1])
+    const tags = [...item.matchAll(/<category>([\s\S]*?)<\/category>/g)].map(m => decodeEntities(m[1]).trim()).filter(Boolean)
+    const title = decodeEntities(text(item, 'title'))
+    return [...new Set(images)].map((image, i) => ({ id: `tb_${post}_${i}`, link, title, image, source, tags: [source, ...tags] }))
+  })
+}
+
+// Labels Bluesky's moderation puts on adult and graphic posts.
+const BSKY_ADULT = new Set(['porn', 'sexual', 'nudity', 'graphic-media', 'gore'])
+
+// Each image in a post is its own picture. Image posts, quote posts with images, and galleries all
+// carry their pictures in slightly different places.
+function parseBluesky(json, source) {
+  return JSON.parse(json).feed.flatMap(({ post }) => {
+    if (post.labels?.some(l => BSKY_ADULT.has(l.val))) return []
+    const e = post.embed ?? {}
+    const images = e.images ?? e.items ?? e.media?.images ?? e.media?.items ?? []
+    const rkey = post.uri.split('/').pop()
+    const handle = post.author.handle
+    const record = post.record ?? {}
+    const hashtags = [...(record.tags ?? []), ...(record.facets ?? []).flatMap(f => f.features.filter(x => x.$type === 'app.bsky.richtext.facet#tag').map(x => x.tag))]
+    const tags = [source, `@${handle}`, ...new Set(hashtags.map(t => `#${t.toLowerCase()}`))]
+    return images.filter(img => img.fullsize).map((img, i) => ({
+      id: `bs_${rkey}_${i}`, link: `https://bsky.app/profile/${handle}/post/${rkey}`,
+      title: (record.text ?? '').split('\n')[0].slice(0, 140), image: img.fullsize, source, tags,
+    }))
+  })
+}
+
+const PARSERS = { pinterest: parseFeed, reddit: parseReddit, deviantart: parseDeviant, tumblr: parseTumblr, bluesky: parseBluesky }
 const parseSource = (feed, xml) => PARSERS[feed.kind](xml, feed.label)
 
 // Every size of a pin lives at the same hash path: /236x/, /736x/, /originals/.
@@ -111,11 +176,13 @@ function atSize(image, size) {
 // The original upload is the sharpest copy, but its extension isn't in the feed and some
 // originals answer 403, so Save walks this list and keeps the first that downloads.
 // Where each source keeps its images. Save and the widget page fetch only from these.
-const IMAGE_HOST = /^(i\.pinimg\.com|i\.redd\.it|(external-)?preview\.redd\.it|images-wixmp-[0-9a-f]+\.wixmp\.com)$/
+const IMAGE_HOST = /^(i\.pinimg\.com|i\.redd\.it|(external-)?preview\.redd\.it|images-wixmp-[0-9a-f]+\.wixmp\.com|\d+\.media\.tumblr\.com|cdn\.bsky\.app)$/
 
 function saveCandidates(image) {
   const host = new URL(image).hostname
-  if (!IMAGE_HOST.test(host)) throw new Error(`Images come from Pinterest, Reddit or DeviantArt, not ${host}`)
+  if (!IMAGE_HOST.test(host)) throw new Error(`Images come from Pinterest, Reddit, DeviantArt, Tumblr or Bluesky, not ${host}`)
+  // Tumblr's feed gives 640px copies; most uploads also exist at 1280 and 2048 under the same name.
+  if (host.endsWith('.media.tumblr.com')) return [...['s2048x3072', 's1280x1920'].map(size => image.replace(/\/s\d+x\d+\//, `/${size}/`)), image]
   // Reddit and DeviantArt feeds already link the full-size image.
   if (host !== 'i.pinimg.com') return [image]
   const original = atSize(image, 'originals')
@@ -155,4 +222,4 @@ function decodeEntities(s) {
     .replace(/&amp;/g, '&')
 }
 
-module.exports = { PIN_ID, toFeed, parseFeed, parseReddit, parseDeviant, parseSource, saveCandidates, gifOriginal, savedName, idFromSavedName }
+module.exports = { PIN_ID, toFeed, blueskyFeedUrl, parseFeed, parseReddit, parseDeviant, parseTumblr, parseBluesky, parseSource, saveCandidates, gifOriginal, savedName, idFromSavedName }

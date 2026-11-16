@@ -2,7 +2,7 @@ const { app, BrowserWindow, WebContentsView, ipcMain, Menu, Tray, nativeImage, n
 const { EventEmitter } = require('node:events')
 const fs = require('node:fs')
 const path = require('node:path')
-const { PIN_ID, toFeed, parseSource, saveCandidates, gifOriginal, savedName, idFromSavedName } = require('./feed')
+const { PIN_ID, toFeed, blueskyFeedUrl, parseSource, saveCandidates, gifOriginal, savedName, idFromSavedName } = require('./feed')
 const { classifyNavigation, pinFromImage, pinsFromGrid } = require('./live')
 const { iconPixels } = require('./icon')
 const { SHAPES, learn } = require('./curate')
@@ -613,14 +613,17 @@ async function savePin(pin) {
 // Reddit answers 429 to anything quicker than about one request every few seconds, so its feeds
 // are fetched one at a time with a gap, kept on disk, and reused while fresh. Boards refresh twice
 // an hour, so a fresh copy is one a little younger than that.
-const SITE_NAMES = { pinterest: 'Pinterest', reddit: 'Reddit', deviantart: 'DeviantArt' }
+const SITE_NAMES = { pinterest: 'Pinterest', reddit: 'Reddit', deviantart: 'DeviantArt', tumblr: 'Tumblr', bluesky: 'Bluesky' }
 const REDDIT_GAP_MS = 4000
 const FEED_FRESH_MS = 25 * 60 * 1000
 const FEED_AGENT = 'pinframe/0.2 (personal desktop photo-frame widget)'
 let redditTurn = Promise.resolve()
 let redditLast = 0
 
-const feedCacheFile = feed => path.join(app.getPath('userData'), 'feeds', `${Buffer.from(feed.url).toString('base64url').slice(-120)}.xml`)
+// Probes wipe their profile every run, so their feed copies live beside it instead: back-to-back
+// probe runs would otherwise ask Reddit for the same subreddit each time and get turned away.
+const feedCacheDir = () => (probe ? path.join(app.getPath('temp'), 'pinframe-probe-feeds') : path.join(app.getPath('userData'), 'feeds'))
+const feedCacheFile = feed => path.join(feedCacheDir(), `${Buffer.from(feed.url ?? `${feed.actor}/${feed.rkey}`).toString('base64url').slice(-120)}.xml`)
 
 function cachedFeed(feed) {
   try {
@@ -632,7 +635,20 @@ function cachedFeed(feed) {
   }
 }
 
-async function fetchFeed(feed) {
+// Bluesky feed links name the feed's maker by handle; its API wants their DID.
+const bskyDids = new Map()
+async function resolveBluesky(feed) {
+  if (feed.url) return feed
+  if (!bskyDids.has(feed.actor)) {
+    const res = await net.fetch(`https://public.api.bsky.app/xrpc/com.atproto.identity.resolveHandle?handle=${encodeURIComponent(feed.actor)}`)
+    if (!res.ok) throw new Error(`${feed.label}: Bluesky has no account ${feed.actor}`)
+    bskyDids.set(feed.actor, (await res.json()).did)
+  }
+  return { ...feed, url: blueskyFeedUrl(bskyDids.get(feed.actor), feed.rkey) }
+}
+
+async function fetchFeed(unresolved) {
+  const feed = await resolveBluesky(unresolved)
   const site = SITE_NAMES[feed.kind]
   const res = await net.fetch(feed.url, { headers: { 'User-Agent': FEED_AGENT } })
     .catch(err => { throw new Error(`${feed.label}: couldn't reach ${site} (${err.message})`) })
@@ -760,6 +776,8 @@ ipcMain.handle('pin:open', (_e, link) => {
   const ok = /^https:\/\/www\.pinterest\.com\/pin\/[A-Za-z0-9_-]+\/?$/.test(link)
     || /^https:\/\/www\.reddit\.com\/r\/\w+\/comments\//.test(link)
     || /^https:\/\/www\.deviantart\.com\/[\w-]+\/art\//.test(link)
+    || /^https:\/\/[a-z0-9-]+\.tumblr\.com\/post\/\d+/.test(link)
+    || /^https:\/\/bsky\.app\/profile\/[^/]+\/post\/[a-z0-9]+$/.test(link)
   if (!ok) throw new Error(`Not a pin, post or deviation link: ${link}`)
   return openExternal(link)
 })

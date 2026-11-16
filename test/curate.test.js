@@ -94,3 +94,22 @@ test('muted words also mute matching tags', () => {
   assert.equal(keep(towel), false)
   assert.equal(keep({ id: '3', title: 'Kitchen', tags: [] }), true)
 })
+
+const { commonTags, withoutCommon } = require('../curate')
+
+test('a tag on more than a fifth of what is loaded is common, and hiding ignores it', () => {
+  const pins = [...Array(30)].map((_, i) => ({ id: String(i), source: 's', tags: ['s', '#Art', i < 3 ? '#zelda' : `#x${i}`] }))
+  const common = commonTags(pins)
+  assert.deepEqual([...common].sort(), ['#art', 's'])
+  assert.deepEqual(withoutCommon(pins[0], common).tags, ['#zelda'])
+  let taste = {}
+  for (let i = 0; i < 3; i++) taste = learn(taste, withoutCommon(pins[0], common), -1)
+  assert.deepEqual(taste, { '#zelda': -3 })
+  // Another art post without #zelda still shows.
+  assert.equal(tasteVerdict(taste, pins[10], never, common), 'show')
+  assert.equal(tasteVerdict(taste, pins[1], never, common), 'mute')
+})
+
+test('too little loaded to call anything common', () => {
+  assert.equal(commonTags([{ id: '1', tags: ['a'] }]).size, 0)
+})

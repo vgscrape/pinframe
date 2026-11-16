@@ -30,7 +30,22 @@ const TASTE = {
 }
 
 const tagKey = tag => tag.trim().toLowerCase()
-const learnable = pin => (pin.tags ?? []).filter(t => t !== pin.source).map(tagKey).filter(Boolean)
+// Generic tags ride along on much of a source (#art on an art feed); past this share of what's
+// loaded a tag is treated like the source tag. Below MIN_PINS loaded there's too little to tell.
+const COMMON_SHARE = 0.2
+const COMMON_MIN_PINS = 20
+
+function commonTags(pins) {
+  if (pins.length < COMMON_MIN_PINS) return new Set()
+  const counts = new Map()
+  for (const pin of pins) for (const key of new Set((pin.tags ?? []).map(tagKey))) counts.set(key, (counts.get(key) ?? 0) + 1)
+  return new Set([...counts].filter(([, n]) => n / pins.length > COMMON_SHARE).map(([key]) => key))
+}
+
+// The pin as hiding and saving should learn from it: without its common tags.
+const withoutCommon = (pin, common) => ({ ...pin, tags: (pin.tags ?? []).filter(t => !common.has(tagKey(t))) })
+
+const learnable = (pin, common = new Set()) => (pin.tags ?? []).filter(t => t !== pin.source).map(tagKey).filter(k => k && !common.has(k))
 
 // Returns the new taste object; the one given is left alone.
 function learn(taste, pin, delta) {
@@ -44,9 +59,9 @@ function learn(taste, pin, delta) {
 }
 
 // 'mute', 'skip' or 'show' for a pin, with random() deciding the skips.
-function tasteVerdict(taste, pin, random = Math.random) {
+function tasteVerdict(taste, pin, random = Math.random, common = new Set()) {
   let below = 0
-  for (const tag of learnable(pin)) {
+  for (const tag of learnable(pin, common)) {
     const w = taste[tag] ?? 0
     if (w <= -TASTE.hidesToMute) return 'mute'
     if (w < 0) below -= w
@@ -57,14 +72,14 @@ function tasteVerdict(taste, pin, random = Math.random) {
 
 // Checks that need only the pin's data, made before its image is even fetched. Muted words match
 // the title and, word for word, the pin's tags.
-function pinFilter({ hidden = [], mutedWords = [], skipSaved = false, taste = {} }, savedIds = new Set(), random = Math.random) {
+function pinFilter({ hidden = [], mutedWords = [], skipSaved = false, taste = {} }, savedIds = new Set(), random = Math.random, common = new Set()) {
   const hiddenIds = new Set(hidden)
   const muted = mutedMatcher(mutedWords)
   return pin => !hiddenIds.has(pin.id)
     && !(skipSaved && savedIds.has(pin.id))
     && !muted(pin.title ?? '')
     && !(pin.tags ?? []).some(muted)
-    && tasteVerdict(taste, pin, random) === 'show'
+    && tasteVerdict(taste, pin, random, common) === 'show'
 }
 
 // The shape check, once the image has decoded and its proportions are known.
@@ -74,6 +89,6 @@ function shapeFits(shape, ratio) {
   return true
 }
 
-const curate = { SHAPES, TASTE, mutedMatcher, pinFilter, shapeFits, learn, tasteVerdict }
+const curate = { SHAPES, TASTE, mutedMatcher, pinFilter, shapeFits, learn, tasteVerdict, commonTags, withoutCommon }
 if (typeof module === 'object') module.exports = curate
 else window.curate = curate

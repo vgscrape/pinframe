@@ -46,6 +46,15 @@ let problems = [] // feed errors from the last load, shown on the edit face
 let keeps = () => true
 let keepsSure = () => true
 
+// Tags on a big share of what's loaded (#art on an art feed) say nothing about what kind of
+// picture it is, so hiding neither learns them nor holds them against a pin.
+let common = new Set()
+function rebuildFilters() {
+  common = curate.commonTags(allPins)
+  keeps = curate.pinFilter(settings, savedIds, Math.random, common)
+  keepsSure = curate.pinFilter(settings, savedIds, () => 1, common)
+}
+
 const grid = () => settings.mode === 'frame' && settings.layout === 'grid'
 const cells = () => (grid() ? gridCells : [single])
 const current = () => focus.current
@@ -56,8 +65,7 @@ function applySettings(s) {
   document.body.classList.toggle('feed', settings.mode === 'feed')
   document.body.classList.toggle('four', grid())
   if (!cells().includes(focus)) focus = cells()[0]
-  keeps = curate.pinFilter(settings, savedIds)
-  keepsSure = curate.pinFilter(settings, savedIds, () => 1)
+  rebuildFilters()
   const auto = $('feedAuto')
   auto.classList.toggle('on', settings.feedAuto)
   auto.title = settings.feedAuto ? 'Stop scrolling on its own' : `Scroll your feed on its own, every ${settings.intervalSec} seconds`
@@ -98,6 +106,7 @@ function buildDecks() {
 function newDeck(pins) {
   deckId++
   allPins = pins
+  rebuildFilters()
   buildDecks()
   for (const cell of [single, ...gridCells]) {
     cell.current = null
@@ -147,6 +156,7 @@ async function showPage() {
   if (!batch.signedIn) return showStatus(signInMessage(), SIGN_IN)
   if (batch.pins.length === 0) return showStatus(`No pins came up for ${pageName()}.`, settings.frame === 'search' ? NEW_SEARCH : RETRY)
   allPins = fromPage(batch.pins)
+  rebuildFilters()
   decks[0].pins = shuffle(allPins)
   await fill()
 }
@@ -189,6 +199,7 @@ async function refresh() {
   problems = loaded.problems
   if (loaded.pins.length === 0 || id !== deckId) return
   allPins = loaded.pins
+  rebuildFilters()
   // Squares keep what they show; their next flip draws from the new decks.
   buildDecks()
   // Keep the single pin on screen where it is so the refresh doesn't jump.
@@ -250,7 +261,7 @@ async function go(cell, dir, topUps = 0) {
     incoming.classList.add('shown')
     cell.visible = 1 - cell.visible
     cell.current = pin
-    const site = /reddit\.com/.test(pin.link) ? 'Reddit' : /deviantart\.com/.test(pin.link) ? 'DeviantArt' : 'Pinterest'
+    const site = /reddit\.com/.test(pin.link) ? 'Reddit' : /deviantart\.com/.test(pin.link) ? 'DeviantArt' : /tumblr\.com/.test(pin.link) ? 'Tumblr' : /bsky\.app/.test(pin.link) ? 'Bluesky' : 'Pinterest'
     cell.el.title = `${pin.title ? `${pin.title}\n` : ''}${pin.source ? `From ${pin.source}\n` : ''}Click to open on ${site}`
     $('status').hidden = true
     renderSaved(cell)
@@ -330,7 +341,7 @@ async function save(cell = focus) {
   }
   let outcome
   try {
-    outcome = { file: await api.savePin(pin) }
+    outcome = { file: await api.savePin(curate.withoutCommon(pin, common)) }
     savedIds.add(pin.id)
   } catch (err) {
     outcome = { error: ipcReason(err) }
@@ -345,7 +356,7 @@ async function save(cell = focus) {
   return outcome
 }
 
-const hide = (cell = focus) => { if (cell.current) api.hidePin(cell.current) }
+const hide = (cell = focus) => { if (cell.current) api.hidePin(curate.withoutCommon(cell.current, common)) }
 
 // Electron prefixes errors that cross IPC; people only need the reason.
 const ipcReason = err => err.message.replace(/^Error invoking remote method '[^']+': Error: /, '')
