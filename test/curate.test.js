@@ -49,3 +49,48 @@ test('shape filters let squares through either way', () => {
   assert.equal(shapeFits('landscape', 1), true)
   assert.equal(shapeFits('landscape', 1.5), false)
 })
+
+const { learn, tasteVerdict, TASTE } = require('../curate')
+const towel = { id: '1', source: 'pinterest', tags: ['pinterest', 'Hair Towel Aesthetic', 'Bathroom Decor'] }
+const never = () => 0.999 // a random() that never lands inside a skip chance
+const always = () => 0
+
+test('each hide lowers the pin tags, skipping more, until they mute', () => {
+  let taste = {}
+  assert.equal(tasteVerdict(taste, towel, always), 'show')
+  taste = learn(taste, towel, -1)
+  assert.deepEqual(taste, { 'hair towel aesthetic': -1, 'bathroom decor': -1 })
+  // Two tags one down each: a 0.6 chance to skip.
+  assert.equal(tasteVerdict(taste, towel, () => 0.59), 'skip')
+  assert.equal(tasteVerdict(taste, towel, () => 0.61), 'show')
+  for (let i = 1; i < TASTE.hidesToMute; i++) taste = learn(taste, towel, -1)
+  assert.equal(tasteVerdict(taste, towel, never), 'mute')
+})
+
+test('one shared tag pulls a different pin down too', () => {
+  const taste = learn(learn({}, towel, -1), towel, -1)
+  const other = { id: '2', source: 'x', tags: ['Bathroom Decor', 'Tiles'] }
+  assert.equal(tasteVerdict(taste, other, () => 0.59), 'skip')
+  assert.equal(tasteVerdict(taste, other, () => 0.61), 'show')
+})
+
+test('the source tag never learns, so hiding never silences a whole source', () => {
+  let taste = {}
+  for (let i = 0; i < 10; i++) taste = learn(taste, { id: 'x', source: 'r/Art', tags: ['r/Art'] }, -1)
+  assert.deepEqual(taste, {})
+  assert.equal(tasteVerdict(taste, { id: 'y', source: 'r/Art', tags: ['r/Art', 'u/someone'] }, never), 'show')
+})
+
+test('saving gives a tag back, up to a ceiling', () => {
+  let taste = learn({}, towel, -1)
+  taste = learn(taste, towel, 1)
+  assert.deepEqual(taste, {})
+  for (let i = 0; i < 5; i++) taste = learn(taste, towel, 1)
+  assert.equal(taste['bathroom decor'], TASTE.maxCredit)
+})
+
+test('muted words also mute matching tags', () => {
+  const keep = pinFilter({ mutedWords: ['bathroom decor'] }, new Set(), never)
+  assert.equal(keep(towel), false)
+  assert.equal(keep({ id: '3', title: 'Kitchen', tags: [] }), true)
+})

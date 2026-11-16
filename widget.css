@@ -133,14 +133,81 @@ body:hover .hide-pin, body.hover .hide-pin { opacity: 1; }
   position: absolute;
   inset: auto 0 0 0;
   display: flex;
-  align-items: center;
-  gap: calc(var(--step) * 1.5);
+  flex-direction: column;
+  align-items: stretch;
+  gap: calc(var(--step) * 2);
   padding: calc(var(--step) * 10) calc(var(--step) * 3) calc(var(--step) * 3);
   background: linear-gradient(transparent, var(--scrim));
   opacity: 0;
   transition: opacity 160ms ease;
 }
 body:hover .chrome, body.hover .chrome { opacity: 1; }
+.chrome .row {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--step) * 1.5);
+}
+
+/* What the pin is tagged with: Pinterest's own picture tags, the subreddit and poster, or the
+   artist. Clicking one mutes it. Two lines at most, so the photo stays the thing. */
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--step);
+  max-height: calc(22px * 2 + var(--step));
+  overflow: hidden;
+}
+.tags:empty { display: none; }
+.tag {
+  height: 22px;
+  max-width: 100%;
+  padding: 0 calc(var(--step) * 2);
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: 11px;
+  background: rgba(0, 0, 0, 0.3);
+  color: var(--paper);
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.tag:hover { background: rgba(0, 0, 0, 0.55); text-decoration: line-through; }
+
+/* ---- four at a time ---- */
+
+.grid { display: none; }
+body.four .grid {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template: 1fr 1fr / 1fr 1fr;
+  gap: 2px; /* the ink tile shows through as a hairline between squares */
+}
+body.four .front > .layer, body.four #hidePin, body.four #savedMark, body.four .chrome { display: none; }
+.cell {
+  position: relative;
+  overflow: hidden;
+  background: var(--ink);
+}
+.cell .hide-pin, .cell .cell-save { opacity: 0; transition: opacity 160ms ease; }
+.cell:hover .hide-pin, .cell:hover .cell-save, body.hover .cell .hide-pin, body.hover .cell .cell-save { opacity: 1; }
+.cell .hide-pin { top: 8px; left: 8px; }
+.cell .saved-mark { top: 8px; right: 8px; }
+.cell-save {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--paper);
+  color: var(--ink);
+}
+.cell-save svg { width: 14px; height: 14px; }
 
 .nav {
   width: 28px;

@@ -1,5 +1,6 @@
 // `npm run smoke` and `npm run snap`: run the real widget against a live board and check it end to end.
-//   smoke  waits for a pin, saves, flips, curates (hide, mute, shape), drags, opens the live feed and comes back, resizes, shows
+//   smoke  waits for a pin, saves, flips, curates (hide, mute, shape), loads Reddit and DeviantArt,
+//          learns from a hide, shows four at a time, drags, opens the live feed and comes back, resizes, shows
 //          the home feed and a search in the frame, prints a JSON report, exits 1 on any failed check
 //   snap   writes a PNG (--out=, plus --hover to show controls, --edit, --mute or --search for a back face,
 //          --size=small|medium|large|xlarge, --mode=feed for the live feed)
@@ -9,7 +10,7 @@ const http = require('node:http')
 const path = require('node:path')
 const { parseFeed } = require('./feed')
 
-module.exports = async function runProbe({ app, win, mode, flag, events, setSize, setMode, setCurate, advanceFeed, feedView, homeView, setPinterestBase, setSearch, setHomeReloadScreens }) {
+module.exports = async function runProbe({ app, win, mode, flag, events, setSize, setMode, setCurate, setLayout, advanceFeed, feedView, homeView, setPinterestBase, setSearch, setHomeReloadScreens }) {
   const next = name => new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error(`no ${name} within 30s`)), 30_000)
     events.once(name, value => { clearTimeout(timeout); resolve(value) })
@@ -41,6 +42,11 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
     if (mode === 'snap') {
       if (flag('size')) setSize(flag('size'))
       await firstShown
+      // --layout=grid or --layout=sources shows four at a time, mixed or one source per square.
+      if (flag('layout')) {
+        setLayout('grid', flag('layout') === 'sources' ? 'sources' : 'mixed')
+        await until('four squares', () => js('window.dbg.state().cells'), c => c.length === 4 && c.every(Boolean), 60_000)
+      }
       if (process.argv.includes('--hover')) await js('window.dbg.hover(true)')
       if (process.argv.includes('--edit')) await js('window.dbg.edit()')
       if (process.argv.includes('--mute')) await js('window.dbg.editMuted()')
@@ -154,6 +160,35 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
       reset: await js('({ kept: window.dbg.kept(), pins: window.dbg.state().pins })'),
     }
     if (!(await js('window.dbg.state().current'))) await js('window.dbg.next()')
+
+    // More sources: a subreddit and a DeviantArt search beside the board, read live. The page has to
+    // be able to draw their images too, which its content policy decides.
+    const mixedSources = ['pinterest/home-decor', 'r/ImaginaryLandscapes', 'da: concept art']
+    const sourced = await js(`window.dbg.useSources(${JSON.stringify(mixedSources)})`)
+    // Four at a time, one source per square: three sources, so the fourth square repeats the first.
+    setLayout('grid', 'sources')
+    const gridCells = await until('four squares', () => js('window.dbg.state().cells'), c => c.length === 4 && c.every(Boolean), 60_000)
+    await wait(resized)
+    const gridState = { cells: gridCells, decoded: await js('window.dbg.decoded()'), window: win.getBounds(), decks: (await js('window.dbg.state()')).decks }
+    // Hiding a square's picture moves that square on and teaches its tags.
+    const gridTarget = gridCells[1].id
+    await js('window.dbg.focus(1)')
+    await js('window.dbg.hide()')
+    const gridHid = await until('square 1 to move on', () => js('window.dbg.state().cells[1]'), c => c && c.id !== gridTarget, 30_000)
+    setLayout('single')
+    await until('the single frame back', () => js('window.dbg.state()'), s => s.layout === 'single' && s.current, 30_000)
+    await wait(resized)
+    const singleAgain = { tile: tileRatio(), pin: clampRatio((await js('window.dbg.state()')).ratio) }
+    // Pinterest's picture tags for a numeric pin, and what a hide with tags teaches.
+    const pinterestTags = await js(`window.api.tagsFor('424605071146230977')`)
+    setCurate({ taste: {} })
+    await js(`window.api.hidePin({ id: '9990001', source: 'probe', tags: ['probe', 'Hair Towel Aesthetic'] })`)
+    await wait(300)
+    const learned = (await js('window.dbg.state()')).curate.taste
+    setCurate({ taste: {}, hidden: [] })
+    await js(`window.dbg.useSources(['pinterest/home-decor'])`)
+    await wait(resized)
+    const sources = { sourced, grid: gridState, gridHid: gridHid.id, singleAgain, pinterestTags, learned }
 
     // Drag 40px right and 30px down with input events, from a point given in window coordinates.
     let opened = null
@@ -302,6 +337,7 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
       markedSaved: after.saved,
       second: second.id,
       curated,
+      sources,
       fitted,
       dragged,
       draggedEditing,
@@ -323,6 +359,16 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
       (muted.title && muted.kept < hid.kept) || `muting a title gave ${JSON.stringify(muted)}`,
       (curated.shape.outcome === 'status' || curated.shape.ratio <= 1.1) || `landscape only showed a pin ${curated.shape.ratio.toFixed(2)} tall per wide`,
       curated.reset.kept === curated.reset.pins || `clearing Curate keeps ${curated.reset.kept} of ${curated.reset.pins} pins`,
+      (sourced.bySource['r/ImaginaryLandscapes'] > 0 && sourced.bySource['DeviantArt: concept art'] > 0 && sourced.bySource['pinterest/home-decor'] > 0)
+        || `loading the three sources gave ${JSON.stringify(sourced)}`,
+      sources.grid.decks === 3 || `one source per square made ${sources.grid.decks} decks, not 3`,
+      new Set(sources.grid.cells.map(c => c.source)).size === 3 || `the four squares show sources ${JSON.stringify(sources.grid.cells.map(c => c.source))}`,
+      sources.grid.decoded.every(Boolean) || `a square's image didn't draw: ${JSON.stringify(sources.grid.decoded)}`,
+      sources.grid.window.width === sources.grid.window.height || `the grid window is ${sources.grid.window.width}x${sources.grid.window.height}, not square`,
+      sources.gridHid !== gridTarget || 'hiding a square left its picture there',
+      Math.abs(sources.singleAgain.tile - sources.singleAgain.pin) < 0.03 || `back to one at a time, tile ${sources.singleAgain.tile.toFixed(3)} vs pin ${sources.singleAgain.pin.toFixed(3)}`,
+      sources.pinterestTags.length > 0 || 'Pinterest gave no picture tags for a numeric pin',
+      JSON.stringify(sources.learned) === JSON.stringify({ 'hair towel aesthetic': -1 }) || `a hide taught ${JSON.stringify(sources.learned)}`,
       (dragged.dx === 40 && dragged.dy === 30) || `drag moved the window by ${dragged.dx},${dragged.dy} instead of 40,30`,
       !opened || 'a drag also opened the pin',
       (draggedEditing.dx === 40 && draggedEditing.dy === 30) || `dragging the edit face moved it by ${draggedEditing.dx},${draggedEditing.dy}`,

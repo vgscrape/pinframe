@@ -9,7 +9,7 @@ const profileXml = fs.readFileSync(path.join(__dirname, 'fixtures', 'profile.rss
 const boardXml = fs.readFileSync(path.join(__dirname, 'fixtures', 'board.rss'), 'utf8')
 
 test('a bare username reads the profile feed', () => {
-  assert.deepEqual(toFeed('pinterest'), { url: 'https://www.pinterest.com/pinterest/feed.rss', label: 'pinterest' })
+  assert.deepEqual(toFeed('pinterest'), { kind: 'pinterest', url: 'https://www.pinterest.com/pinterest/feed.rss', label: 'pinterest' })
   assert.equal(toFeed('@pinterest').url, 'https://www.pinterest.com/pinterest/feed.rss')
 })
 
@@ -39,13 +39,15 @@ test('links that have no feed are refused with a reason', () => {
 })
 
 test('parses every pin in a real profile feed', () => {
-  const pins = parseFeed(profileXml)
+  const pins = parseFeed(profileXml, 'pinterest')
   assert.equal(pins.length, 25)
   assert.deepEqual(pins[0], {
     id: '424605071146230977',
     link: 'https://www.pinterest.com/pin/424605071146230977/',
     title: '',
     image: 'https://i.pinimg.com/736x/9a/95/b6/9a95b6ef9aa358907c5947e6f80eb86f.jpg',
+    source: 'pinterest',
+    tags: ['pinterest'],
   })
   assert.equal(pins[1].title, 'Red Light Therapy Devices for Skin & Hair | HigherDOSE')
 })
@@ -72,7 +74,7 @@ test('reads descriptions wrapped in CDATA', () => {
   const xml = `<rss><channel><item><title><![CDATA[Cabin]]></title><link>https://www.pinterest.com/pin/12/</link>
     <description><![CDATA[<a href="x"><img src="https://i.pinimg.com/236x/aa/bb/cc/abc.png"></a>]]></description></item></channel></rss>`
   assert.deepEqual(parseFeed(xml), [
-    { id: '12', link: 'https://www.pinterest.com/pin/12/', title: 'Cabin', image: 'https://i.pinimg.com/736x/aa/bb/cc/abc.png' },
+    { id: '12', link: 'https://www.pinterest.com/pin/12/', title: 'Cabin', image: 'https://i.pinimg.com/736x/aa/bb/cc/abc.png', source: '', tags: [] },
   ])
 })
 
@@ -83,7 +85,7 @@ test('save tries the original upload before the 736px copy', () => {
     'https://i.pinimg.com/originals/9a/95/b6/9a95b6ef.gif',
     'https://i.pinimg.com/736x/9a/95/b6/9a95b6ef.jpg',
   ])
-  assert.throws(() => saveCandidates('https://evil.example/736x/a.jpg'), /i\.pinimg\.com/)
+  assert.throws(() => saveCandidates('https://evil.example/736x/a.jpg'), /not evil\.example/)
 })
 
 test('an animated pin saves its gif first, then falls back to the still', () => {

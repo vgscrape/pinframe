@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src https://i.pinimg.com">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src https://i.pinimg.com https://i.redd.it https://preview.redd.it https://external-preview.redd.it https://*.wixmp.com">
   <title>Pinframe</title>
   <link rel="stylesheet" href="widget.css">
 </head>
@@ -32,7 +32,7 @@
       <img class="layer" id="layerA" alt="" draggable="false">
       <img class="layer" id="layerB" alt="" draggable="false">
 
-      <button class="hide-pin" id="hidePin" aria-label="Hide this pin" title="Hide this pin. Unhide from Curate in the menu.">
+      <button class="hide-pin" id="hidePin" aria-label="Hide this pin" title="Hide this pin. Hiding teaches it to show less like this.">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8s2.25-4.5 6-4.5S14 8 14 8s-2.25 4.5-6 4.5S2 8 2 8z"/><circle cx="8" cy="8" r="1.75"/><path d="M3 13 13 3"/></svg>
       </button>
 
@@ -40,7 +40,12 @@
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>
       </span>
 
+      <!-- Four at a time: widget.js fills this from the cell template below. -->
+      <div class="grid" id="grid"></div>
+
       <div class="chrome">
+        <div class="tags" id="tags"></div>
+        <div class="row">
         <button class="nav" id="prev" aria-label="Previous pin">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>
         </button>
@@ -52,6 +57,7 @@
           <svg class="icon-saved" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>
           <span>Save</span>
         </button>
+        </div>
       </div>
 
       <div class="status" id="status" hidden>
@@ -62,8 +68,8 @@
 
     <section class="face back">
       <form id="boards">
-        <label for="sources">Boards and profiles</label>
-        <p class="hint">One per line: a board link, a profile link, or a username.</p>
+        <label for="sources">Sources</label>
+        <p class="hint">One per line: a Pinterest board, profile or username; a subreddit (r/name); a DeviantArt artist link, or "da: search words".</p>
         <textarea id="sources" spellcheck="false" placeholder="pinterest/home-decor"></textarea>
         <p class="problems" id="problems"></p>
         <div class="actions">
@@ -92,6 +98,21 @@
       </form>
     </section>
   </div>
+  <template id="cellTemplate">
+    <div class="cell">
+      <img class="layer" alt="" draggable="false">
+      <img class="layer" alt="" draggable="false">
+      <button class="hide-pin" aria-label="Hide this pin" title="Hide this pin. Hiding teaches it to show less like this.">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8s2.25-4.5 6-4.5S14 8 14 8s-2.25 4.5-6 4.5S2 8 2 8z"/><circle cx="8" cy="8" r="1.75"/><path d="M3 13 13 3"/></svg>
+      </button>
+      <span class="saved-mark" title="Saved to your Pictures folder" hidden>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>
+      </span>
+      <button class="cell-save" aria-label="Save to Pictures\Pinframe" title="Save to Pictures\Pinframe">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7.5M4.75 7 8 10.25 11.25 7M3 13.5h10"/></svg>
+      </button>
+    </div>
+  </template>
   <script src="curate.js"></script>
   <script src="widget.js"></script>
 </body>

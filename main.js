@@ -2,10 +2,10 @@ const { app, BrowserWindow, WebContentsView, ipcMain, Menu, Tray, nativeImage, n
 const { EventEmitter } = require('node:events')
 const fs = require('node:fs')
 const path = require('node:path')
-const { PIN_ID, toFeed, parseFeed, saveCandidates, gifOriginal, savedName, idFromSavedName } = require('./feed')
+const { PIN_ID, toFeed, parseSource, saveCandidates, gifOriginal, savedName, idFromSavedName } = require('./feed')
 const { classifyNavigation, pinFromImage, pinsFromGrid } = require('./live')
 const { iconPixels } = require('./icon')
-const { SHAPES } = require('./curate')
+const { SHAPES, learn } = require('./curate')
 
 // Each size is an area, given as the 2:3 tile that has it; the names follow iOS's widget sizes.
 // The tile takes each pin's own proportions at that area, so a landscape pin gets wider
@@ -42,11 +42,16 @@ const INTERVALS = [[10, '10 seconds'], [30, '30 seconds'], [120, '2 minutes'], [
 // feedBox is the feed tile's [width, height] after you resize it; null means the size preset.
 // feedAuto scrolls the live feed on its own every intervalSec.
 // Curate: hidden is pin ids you hid, oldest first; mutedWords skip pins whose title mentions them;
-// skipSaved leaves out pins already in your saved folder; shape is 'any', 'portrait' or 'landscape'.
+// skipSaved leaves out pins already in your saved folder; shape is 'any', 'portrait' or 'landscape';
+// taste is what hiding and saving taught it, tag -> points (see curate.js).
+// layout 'grid' shows four at once; gridMix 'sources' gives each square its own source, 'mixed'
+// draws all four from one shuffled deck.
 const DEFAULTS = {
   mode: 'frame', frame: 'boards', sources: [], search: '', searches: [], size: 'medium', feedBox: null, feedAuto: false, intervalSec: 30, onTop: false, x: null, y: null,
-  hidden: [], mutedWords: [], skipSaved: false, shape: 'any',
+  hidden: [], mutedWords: [], skipSaved: false, shape: 'any', taste: {}, layout: 'single', gridMix: 'mixed',
 }
+// The grid is a square holding about twice the size's area, so each square is half a single pin.
+const GRID_AREA = 2
 const SHAPE_NAMES = { any: 'Any shape', portrait: 'Portrait and square', landscape: 'Landscape and square' }
 const IMAGE_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp' }
 
@@ -100,6 +105,10 @@ function loadSettings() {
     mutedWords: strings(stored.mutedWords),
     skipSaved: stored.skipSaved === true,
     shape: SHAPES.includes(stored.shape) ? stored.shape : DEFAULTS.shape,
+    taste: stored.taste && typeof stored.taste === 'object'
+      ? Object.fromEntries(Object.entries(stored.taste).filter(([, w]) => Number.isFinite(w))) : {},
+    layout: stored.layout === 'grid' ? 'grid' : 'single',
+    gridMix: stored.gridMix === 'sources' ? 'sources' : 'mixed',
   }
 }
 
@@ -124,6 +133,9 @@ const rendererSettings = () => ({
   mutedWords: settings.mutedWords,
   skipSaved: settings.skipSaved,
   shape: settings.shape,
+  taste: settings.taste,
+  layout: settings.layout,
+  gridMix: settings.gridMix,
   radius: radius(),
   dev: !app.isPackaged,
 })
@@ -135,6 +147,11 @@ function windowFor(size, r) {
 }
 
 function windowSize() {
+  if (settings.mode === 'frame' && settings.layout === 'grid') {
+    const [w, h] = SIZES[settings.size]
+    const side = Math.round(Math.sqrt(w * h * GRID_AREA)) + PAD * 2
+    return { width: side, height: side }
+  }
   if (settings.mode === 'frame') return windowFor(settings.size, ratio)
   const [w, h] = settings.feedBox ?? FEED_SIZES[settings.size]
   return { width: w + PAD * 2, height: h + PAD * 2 }
@@ -437,13 +454,38 @@ function setCurate(patch) {
   win.webContents.send('widget:settings', rendererSettings())
 }
 
-function hidePin(id) {
-  if (!PIN_ID.test(id) || settings.hidden.includes(id)) return
-  setCurate({ hidden: [...settings.hidden, id] })
+// A pin as the widget page sends it: only its id, source and tags matter here.
+const pinFrom = p => ({ id: String(p?.id ?? ''), source: String(p?.source ?? ''), tags: strings(p?.tags) })
+let lastHidden = null // the last hidden pin, so unhiding it can give its tags back
+
+function hidePin(raw) {
+  const pin = pinFrom(raw)
+  if (!PIN_ID.test(pin.id) || settings.hidden.includes(pin.id)) return
+  lastHidden = pin
+  setCurate({ hidden: [...settings.hidden, pin.id], taste: learn(settings.taste, pin, -1) })
+}
+
+function unhideLast() {
+  const id = settings.hidden.at(-1)
+  const taste = lastHidden?.id === id ? learn(settings.taste, lastHidden, 1) : settings.taste
+  lastHidden = null
+  setCurate({ hidden: settings.hidden.slice(0, -1), taste })
+}
+
+function muteTag(tag) {
+  if (settings.mutedWords.some(w => w.toLowerCase() === tag.toLowerCase())) return
+  setCurate({ mutedWords: [...settings.mutedWords, tag] })
+}
+
+function setLayout(layout, gridMix = settings.gridMix) {
+  saveSettings({ layout, gridMix })
+  resizeTo(anchored(win.getBounds(), windowSize()))
+  win.webContents.send('widget:settings', rendererSettings())
 }
 
 function curateMenu() {
   const n = settings.hidden.length
+  const learned = Object.keys(settings.taste).length
   return {
     label: 'Curate',
     submenu: [
@@ -455,8 +497,12 @@ function curateMenu() {
         label: settings.mutedWords.length ? `Muted words (${settings.mutedWords.length})…` : 'Muted words…',
         click: () => { win.show(); if (settings.mode !== 'frame') setMode('frame'); win.webContents.send('widget:mute') },
       },
-      { label: 'Unhide the last hidden pin', enabled: n > 0, click: () => setCurate({ hidden: settings.hidden.slice(0, -1) }) },
+      { label: 'Unhide the last hidden pin', enabled: n > 0, click: unhideLast },
       { label: n ? `Unhide all ${n} hidden pins` : 'No hidden pins', enabled: n > 0, click: () => setCurate({ hidden: [] }) },
+      {
+        label: learned ? `Forget what hiding learned (${learned} tags)` : 'Nothing learned from hiding yet',
+        enabled: learned > 0, click: () => setCurate({ taste: {} }),
+      },
     ],
   }
 }
@@ -465,10 +511,15 @@ function curateMenu() {
 
 const loginItem = () => ({ path: process.execPath, args: app.isPackaged ? [] : [app.getAppPath()] })
 
-// pinId is the pin on the frame when the menu opened from it, which adds Hide this pin.
-function menuItems(pinId = null) {
+// pin is the one under the pointer when the menu opened on the frame: it adds Hide and Mute.
+function menuItems(pin = null) {
+  const tags = pin ? [...new Set(pin.tags)] : []
   return [
-    ...(pinId ? [{ label: 'Hide this pin', click: () => hidePin(pinId) }, { type: 'separator' }] : []),
+    ...(pin ? [
+      { label: 'Hide this pin', click: () => hidePin(pin) },
+      ...(tags.length ? [{ label: 'Mute', submenu: tags.map(t => ({ label: t.replace(/&/g, '&&'), click: () => muteTag(t) })) }] : []),
+      { type: 'separator' },
+    ] : []),
     { label: 'Your home feed', type: 'radio', checked: settings.mode === 'frame' && settings.frame === 'home', click: () => setMode('frame', 'home') },
     {
       label: settings.search ? `Search: ${settings.search}` : 'Search…', type: 'radio', checked: settings.mode === 'frame' && settings.frame === 'search',
@@ -483,6 +534,17 @@ function menuItems(pinId = null) {
       : []),
     { label: 'Edit boards…', click: () => { win.show(); setMode('frame', 'boards'); win.webContents.send('widget:edit') } },
     curateMenu(),
+    {
+      label: 'Layout',
+      submenu: [
+        { label: 'One at a time', type: 'radio', checked: settings.layout === 'single', click: () => setLayout('single') },
+        { label: 'Four at a time, mixed', type: 'radio', checked: settings.layout === 'grid' && settings.gridMix === 'mixed', click: () => setLayout('grid', 'mixed') },
+        {
+          label: 'Four at a time, one source each', type: 'radio', checked: settings.layout === 'grid' && settings.gridMix === 'sources',
+          click: () => setLayout('grid', 'sources'),
+        },
+      ],
+    },
     {
       label: 'Size',
       submenu: Object.keys(SIZES).map(size => ({
@@ -513,7 +575,7 @@ function menuItems(pinId = null) {
   ]
 }
 
-const menu = pinId => Menu.buildFromTemplate(menuItems(pinId))
+const menu = pin => Menu.buildFromTemplate(menuItems(pin))
 
 // 32px at scale 2 stays crisp in the tray at 125-200% display scaling.
 const trayIcon = () => nativeImage.createFromBuffer(iconPixels(32), { width: 32, height: 32, scaleFactor: 2 })
@@ -548,12 +610,109 @@ async function savePin(pin) {
   throw new Error(`Pinterest refused every copy of pin ${pin.id}`)
 }
 
+// Reddit answers 429 to anything quicker than about one request every few seconds, so its feeds
+// are fetched one at a time with a gap, kept on disk, and reused while fresh. Boards refresh twice
+// an hour, so a fresh copy is one a little younger than that.
+const SITE_NAMES = { pinterest: 'Pinterest', reddit: 'Reddit', deviantart: 'DeviantArt' }
+const REDDIT_GAP_MS = 4000
+const FEED_FRESH_MS = 25 * 60 * 1000
+const FEED_AGENT = 'pinframe/0.2 (personal desktop photo-frame widget)'
+let redditTurn = Promise.resolve()
+let redditLast = 0
+
+const feedCacheFile = feed => path.join(app.getPath('userData'), 'feeds', `${Buffer.from(feed.url).toString('base64url').slice(-120)}.xml`)
+
+function cachedFeed(feed) {
+  try {
+    const file = feedCacheFile(feed)
+    return { xml: fs.readFileSync(file, 'utf8'), age: Date.now() - fs.statSync(file).mtimeMs }
+  } catch (err) {
+    if (err.code === 'ENOENT') return null
+    throw err
+  }
+}
+
+async function fetchFeed(feed) {
+  const site = SITE_NAMES[feed.kind]
+  const res = await net.fetch(feed.url, { headers: { 'User-Agent': FEED_AGENT } })
+    .catch(err => { throw new Error(`${feed.label}: couldn't reach ${site} (${err.message})`) })
+  if (res.status === 404) throw new Error(`${feed.label}: ${site} has nothing public by that name`)
+  if (res.status === 429) throw new Error(`${feed.label}: ${site} asked Pinframe to slow down; it tries again on the next refresh`)
+  if (!res.ok) throw new Error(`${feed.label}: ${site} answered ${res.status}`)
+  const xml = await res.text()
+  fs.mkdirSync(path.dirname(feedCacheFile(feed)), { recursive: true })
+  fs.writeFileSync(feedCacheFile(feed), xml)
+  return xml
+}
+
+function fetchReddit(feed) {
+  const turn = redditTurn.then(async () => {
+    const wait = redditLast + REDDIT_GAP_MS - Date.now()
+    if (wait > 0) await new Promise(r => setTimeout(r, wait))
+    try {
+      return await fetchFeed(feed)
+    } finally {
+      redditLast = Date.now()
+    }
+  })
+  redditTurn = turn.catch(() => {})
+  return turn
+}
+
 async function loadFeed(source) {
   const feed = toFeed(source)
-  const res = await net.fetch(feed.url).catch(err => { throw new Error(`${feed.label}: couldn't reach Pinterest (${err.message})`) })
-  if (res.status === 404) throw new Error(`${feed.label}: no public board or profile by that name`)
-  if (!res.ok) throw new Error(`${feed.label}: Pinterest answered ${res.status}`)
-  return parseFeed(await res.text())
+  const cached = feed.kind === 'reddit' ? cachedFeed(feed) : null
+  if (cached && cached.age < FEED_FRESH_MS) return parseSource(feed, cached.xml)
+  try {
+    return parseSource(feed, await (feed.kind === 'reddit' ? fetchReddit(feed) : fetchFeed(feed)))
+  } catch (err) {
+    // A stale copy beats an empty cell while Reddit cools off.
+    if (cached) return parseSource(feed, cached.xml)
+    throw err
+  }
+}
+
+// Pinterest's own tags for a pin: the visual_annotation list its image model gives every pin, the
+// same words as the "ideas" links under a pin on the site. Only numeric pin ids answer (home feed
+// and profile pins); board feeds' opaque ids don't. Asked one at a time, a second apart, and kept.
+const TAG_GAP_MS = 1000
+const pinTags = new Map()
+let tagTurn = Promise.resolve()
+const tagsFile = () => path.join(app.getPath('userData'), 'tags.json')
+
+function loadTags() {
+  try {
+    for (const [id, tags] of Object.entries(JSON.parse(fs.readFileSync(tagsFile(), 'utf8')))) pinTags.set(id, tags)
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err
+  }
+}
+
+let tagsSaveTimer = null
+function saveTagsSoon() {
+  clearTimeout(tagsSaveTimer)
+  tagsSaveTimer = setTimeout(() => fs.writeFileSync(tagsFile(), JSON.stringify(Object.fromEntries(pinTags))), 5000)
+}
+
+function tagsFor(id) {
+  if (!/^\d+$/.test(id)) return Promise.resolve([])
+  if (pinTags.has(id)) return Promise.resolve(pinTags.get(id))
+  const turn = tagTurn.then(async () => {
+    if (pinTags.has(id)) return pinTags.get(id)
+    const data = encodeURIComponent(JSON.stringify({ options: { id, field_set_key: 'detailed' } }))
+    const res = await net.fetch(`https://www.pinterest.com/resource/PinResource/get/?data=${data}`, {
+      headers: { Accept: 'application/json', 'X-Pinterest-PWS-Handler': 'www/pin/[id].js' },
+    })
+    await new Promise(r => setTimeout(r, TAG_GAP_MS))
+    if (!res.ok) return []
+    const pin = (await res.json()).resource_response?.data
+    const tags = (pin?.pin_join?.visual_annotation ?? []).filter(t => typeof t === 'string').slice(0, 8)
+    pinTags.set(id, tags)
+    saveTagsSoon()
+    return tags
+  })
+  tagTurn = turn.catch(() => {})
+  return turn
 }
 
 ipcMain.handle('settings:get', () => rendererSettings())
@@ -564,6 +723,8 @@ ipcMain.handle('settings:sources', (_e, lines) => {
   return rendererSettings()
 })
 
+ipcMain.handle('pin:tags', (_e, id) => tagsFor(id))
+
 ipcMain.handle('feeds:load', async (_e, sources) => {
   const results = await Promise.allSettled(sources.map(loadFeed))
   const seen = new Set()
@@ -573,9 +734,16 @@ ipcMain.handle('feeds:load', async (_e, sources) => {
 })
 
 ipcMain.handle('pin:saved-ids', () => savedFiles().map(f => f.id))
-ipcMain.handle('pin:save', (_e, pin) => savePin(pin))
+// A save teaches the opposite of a hide: more like this.
+ipcMain.handle('pin:save', async (_e, pin) => {
+  const file = await savePin(pin)
+  setCurate({ taste: learn(settings.taste, pinFrom(pin), 1) })
+  return file
+})
 
 ipcMain.handle('pin:gif', async (_e, image) => {
+  // Only Pinterest keeps an animated original beside the still.
+  if (new URL(image).hostname !== 'i.pinimg.com') return null
   if (!gifs.has(image)) {
     const res = await net.fetch(gifOriginal(image), { method: 'HEAD' })
     gifs.set(image, res.ok ? gifOriginal(image) : null)
@@ -589,7 +757,10 @@ ipcMain.handle('pin:reveal', (_e, id) => {
 })
 
 ipcMain.handle('pin:open', (_e, link) => {
-  if (!/^https:\/\/www\.pinterest\.com\/pin\/[A-Za-z0-9_-]+\/?$/.test(link)) throw new Error(`Not a pin link: ${link}`)
+  const ok = /^https:\/\/www\.pinterest\.com\/pin\/[A-Za-z0-9_-]+\/?$/.test(link)
+    || /^https:\/\/www\.reddit\.com\/r\/\w+\/comments\//.test(link)
+    || /^https:\/\/www\.deviantart\.com\/[\w-]+\/art\//.test(link)
+  if (!ok) throw new Error(`Not a pin, post or deviation link: ${link}`)
   return openExternal(link)
 })
 
@@ -649,8 +820,9 @@ ipcMain.on('resize:end', () => {
   saveSettings({ feedBox: [width - PAD * 2, height - PAD * 2] })
 })
 
-ipcMain.on('menu:show', (_e, pinId) => menu(typeof pinId === 'string' ? pinId : null).popup({ window: win }))
-ipcMain.on('pin:hide', (_e, id) => hidePin(id))
+ipcMain.on('menu:show', (_e, pin) => menu(pin ? pinFrom(pin) : null).popup({ window: win }))
+ipcMain.on('pin:hide', (_e, pin) => hidePin(pin))
+ipcMain.on('pin:mute', (_e, tag) => { if (typeof tag === 'string' && tag.trim()) muteTag(tag.trim()) })
 ipcMain.handle('curate:muted', (_e, words) => {
   setCurate({ mutedWords: strings(words).map(w => w.trim()).filter(Boolean) })
   return rendererSettings()
@@ -659,6 +831,7 @@ ipcMain.on('widget:shown', (_e, state) => events.emit('shown', state))
 
 function start() {
   settings = loadSettings()
+  loadTags()
   if (probe) saveSettings({ sources: (flag('source') ?? 'pinterest').split(','), mode: flag('mode') === 'feed' ? 'feed' : 'frame' })
 
   const size = windowSize()
@@ -690,7 +863,7 @@ function start() {
 
   if (probe) {
     require('./probe')({
-      app, win, mode: probe, flag, events, setSize, setMode, setCurate, advanceFeed, feedView: () => feed,
+      app, win, mode: probe, flag, events, setSize, setMode, setCurate, setLayout, advanceFeed, feedView: () => feed,
       homeView: () => home, setPinterestBase: url => { pinterestBase = url }, setSearch,
       setHomeReloadScreens: n => { homeReloadScreens = n },
     })
