@@ -467,10 +467,36 @@ async function hidePin(raw) {
   const pin = pinFrom(raw)
   if (!PIN_ID.test(pin.id) || settings.hidden.includes(pin.id)) return
   setCurate({ hidden: [...settings.hidden, pin.id] })
+  seeLessOnPinterest(pin.id).catch(err => console.log('see less failed', pin.id, err.message))
   const fetched = await tagsFor(pin.id).catch(() => [])
   const full = { ...pin, tags: [...new Set([...pin.tags, ...fetched])] }
   lastHidden = full
   setCurate({ taste: learn(settings.taste, full, -1) })
+}
+
+// Pinterest's own "See less" on the pin, sent through the signed-in feed session, so its home feed
+// learns the same thing Pinframe did. Captured from the web app's pin menu; Pinterest has no public
+// endpoint for it. Only Pinterest pins have all-digit ids.
+async function seeLessOnPinterest(id) {
+  if (!/^\d+$/.test(id) || probe) return
+  const feed = session.fromPartition(FEED_PARTITION)
+  const csrf = (await feed.cookies.get({ url: 'https://www.pinterest.com', name: 'csrftoken' }))[0]?.value
+  if (!csrf) return // signed out: nothing to tell
+  const data = { options: { url: `/v3/pfy/${id}/feedback/`, data: { pin: id, feedback_type: 4, source: 2 } }, context: {} }
+  const res = await feed.fetch('https://www.pinterest.com/resource/ApiResource/update/', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      Accept: 'application/json',
+      'X-CSRFToken': csrf,
+      'X-Requested-With': 'XMLHttpRequest',
+      'X-Pinterest-PWS-Handler': 'www/index.js',
+      Origin: 'https://www.pinterest.com',
+      Referer: 'https://www.pinterest.com/',
+    },
+    body: `source_url=${encodeURIComponent('/')}&data=${encodeURIComponent(JSON.stringify(data))}`,
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
 }
 
 function unhideLast() {
@@ -733,7 +759,7 @@ function tagsFor(id) {
     const pin = (await res.json()).resource_response?.data
     // Pinterest has no picture tags for about a quarter of pins (often fresh uploads); the uploader's
     // own hashtags in the description fill in.
-    const hashtags = [...String(pin?.description ?? '').matchAll(/#([p{L}p{N}_]{2,40})/gu)].map(m => `#${m[1].toLowerCase()}`)
+    const hashtags = [...String(pin?.description ?? '').matchAll(/#([\p{L}\p{N}_]{2,40})/gu)].map(m => `#${m[1].toLowerCase()}`)
     const tags = [...(pin?.pin_join?.visual_annotation ?? []).filter(t => typeof t === 'string').slice(0, 8), ...new Set(hashtags)].slice(0, 14)
     pinTags.set(id, tags)
     saveTagsSoon()
