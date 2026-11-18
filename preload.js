@@ -35,4 +35,5 @@ contextBridge.exposeInMainWorld('api', {
   onMute: fn => ipcRenderer.on('widget:mute', () => fn()),
   onSearch: fn => ipcRenderer.on('widget:search', () => fn()),
   onSettings: fn => ipcRenderer.on('widget:settings', (_e, s) => fn(s)),
+  onGaming: fn => ipcRenderer.on('widget:gaming', (_e, on) => fn(on)),
 })

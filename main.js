@@ -6,6 +6,7 @@ const { PIN_ID, toFeed, blueskyFeedUrl, parseSource, saveCandidates, gifOriginal
 const { classifyNavigation, pinFromImage, pinsFromGrid } = require('./live')
 const { iconPixels } = require('./icon')
 const { SHAPES, learn } = require('./curate')
+const { watchGames } = require('./gamewatch')
 
 // Each size is an area, given as the 2:3 tile that has it; the names follow iOS's widget sizes.
 // The tile takes each pin's own proportions at that area, so a landscape pin gets wider
@@ -308,7 +309,19 @@ function advanceFeed(cursor = screen.getCursorScreenPoint()) {
 
 function scheduleFeedScroll() {
   clearInterval(feedTimer)
-  if (settings.mode === 'feed' && settings.feedAuto) feedTimer = setInterval(advanceFeed, settings.intervalSec * 1000)
+  if (settings.mode === 'feed' && settings.feedAuto && !gaming) feedTimer = setInterval(advanceFeed, settings.intervalSec * 1000)
+}
+
+// While a fullscreen game is in front the widget does no work at all: each flip costs up to most of
+// a CPU core for a moment, which showed up as a hitch in games every 30 seconds.
+let gaming = false
+function setGaming(on) {
+  gaming = on
+  win.webContents.send('widget:gaming', on)
+  scheduleFeedScroll()
+  // The hidden home page is a whole Pinterest tab running its scripts; closing it is the only way to
+  // stop them. It reopens when the frame next needs pins, and homeSeen stays so those don't repeat.
+  if (on && home) onHome(() => { home?.destroy(); home = null; homeReady = null })
 }
 
 async function signOut() {
@@ -921,10 +934,11 @@ function start() {
     require('./probe')({
       app, win, mode: probe, flag, events, setSize, setMode, setCurate, setLayout, advanceFeed, feedView: () => feed,
       homeView: () => home, setPinterestBase: url => { pinterestBase = url }, setSearch,
-      setHomeReloadScreens: n => { homeReloadScreens = n },
+      setHomeReloadScreens: n => { homeReloadScreens = n }, setGaming,
     })
     return
   }
+  watchGames(() => new Set(app.getAppMetrics().map(m => m.pid)), setGaming)
   tray = new Tray(trayIcon())
   tray.setToolTip('Pinframe')
   tray.on('click', bringBack)

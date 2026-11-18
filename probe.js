@@ -10,7 +10,7 @@ const http = require('node:http')
 const path = require('node:path')
 const { parseFeed } = require('./feed')
 
-module.exports = async function runProbe({ app, win, mode, flag, events, setSize, setMode, setCurate, setLayout, advanceFeed, feedView, homeView, setPinterestBase, setSearch, setHomeReloadScreens }) {
+module.exports = async function runProbe({ app, win, mode, flag, events, setSize, setMode, setCurate, setLayout, advanceFeed, feedView, homeView, setPinterestBase, setSearch, setHomeReloadScreens, setGaming }) {
   const next = name => new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error(`no ${name} within 30s`)), 30_000)
     events.once(name, value => { clearTimeout(timeout); resolve(value) })
@@ -320,6 +320,19 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
     setSearch('ps1 horror')
     await searchSwitched
     const switched = await state()
+
+    // A fullscreen game in front: no flip queued and the hidden page closed; after it, both come back.
+    // Earlier checks leave the edit face open, which holds flips on its own.
+    await js('window.dbg.closeEdit()')
+    const beforeGame = await state()
+    setGaming(true)
+    await wait(500)
+    const duringGame = { ...(await state()), pageOpen: homeView() !== null }
+    setGaming(false)
+    const afterGameShown = next('shown')
+    await js('window.dbg.next()')
+    await afterGameShown
+    const afterGame = { ...(await state()), pageOpen: homeView() !== null }
     server.close()
     const home = {
       signedOut: signedOut.status,
@@ -332,6 +345,11 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
       reloaded,
       search: { frame: searched.frame, search: searched.search, pins: searched.pins, page: pagesLoaded.find(u => u.startsWith('/search/')) },
       switched: { search: switched.search, pins: switched.pins, page: pagesLoaded.filter(u => u.startsWith('/search/')).at(-1) },
+      game: {
+        before: { flipQueued: beforeGame.flipQueued, editing: beforeGame.editing },
+        during: { gaming: duringGame.gaming, flipQueued: duringGame.flipQueued, pageOpen: duringGame.pageOpen },
+        after: { gaming: afterGame.gaming, flipQueued: afterGame.flipQueued, hovering: afterGame.hovering, editing: afterGame.editing, status: afterGame.status, pageOpen: afterGame.pageOpen, moved: afterGame.current.id !== duringGame.current.id },
+      },
     }
 
     const report = {
@@ -409,6 +427,9 @@ module.exports = async function runProbe({ app, win, mode, flag, events, setSize
         || `searching "low poly" gave ${JSON.stringify(home.search)}`,
       (home.switched.search === 'ps1 horror' && home.switched.pins === 10 && home.switched.page === '/search/pins/?q=ps1%20horror')
         || `a second search gave ${JSON.stringify(home.switched)}`,
+      home.game.before.flipQueued || `before the game check no flip was queued: ${JSON.stringify(home.game.before)}`,
+      (home.game.during.gaming &&!home.game.during.flipQueued && !home.game.during.pageOpen) || `during a game the widget had ${JSON.stringify(home.game.during)}`,
+      (!home.game.after.gaming && home.game.after.flipQueued && home.game.after.moved) || `after a game the widget had ${JSON.stringify(home.game.after)}`,
     ].filter(c => c !== true)
     console.log(JSON.stringify({ ...report, failures }, null, 2))
     app.exit(failures.length ? 1 : 0)

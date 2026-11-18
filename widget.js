@@ -40,6 +40,7 @@ let gridTurn = 0 // which square flips next
 let timer = null
 let hovering = false
 let editing = false
+let gaming = false // a fullscreen game is in front, see api.onGaming
 let problems = [] // feed errors from the last load, shown on the edit face
 // Curate's verdict on a pin, rebuilt whenever its settings or your saves change. keeps rolls the
 // dice for pins hiding has pushed down; keepsSure doesn't, for counting and rechecking.
@@ -189,6 +190,7 @@ const signInMessage = () => (settings.frame === 'search' ? 'Sign in to Pinterest
 const keptAhead = deck => deck.pins.slice(deck.index + 1).filter(keepsSure).length
 
 async function refresh() {
+  if (gaming) return
   // The home feed is endless, so there's nothing to refetch; reloading its page brings Pinterest's
   // newest picks to the top of what's still to come. A search's top results are already shown.
   if (settings.frame === 'home') return api.homeReload()
@@ -309,7 +311,8 @@ function recheckCurrent() {
 // One picture changes each interval: the single pin, or the grid's squares in turn.
 function schedule() {
   clearTimeout(timer)
-  if (hovering || editing || settings.mode !== 'frame' || allPins.length < 2) return
+  timer = null
+  if (gaming || hovering || editing || settings.mode !== 'frame' || allPins.length < 2) return
   timer = setTimeout(() => {
     if (!grid()) return go(single, 1)
     go(gridCells[gridTurn], 1)
@@ -584,6 +587,25 @@ api.onSettings(s => {
     recheckCurrent()
   }
 })
+// A fullscreen game is in front (main watches for it): no flips, no refreshes, and an animated pin
+// shows its still, since a GIF repaints the widget every frame it plays.
+api.onGaming(on => {
+  gaming = on
+  for (const cell of [single, ...gridCells]) {
+    const layer = cell.layers[cell.visible]
+    if (on && cell.current && layer.src !== cell.current.image) {
+      cell.stilled = { pin: cell.current, layer, src: layer.src }
+      layer.src = cell.current.image
+    } else if (!on && cell.stilled) {
+      // Only if the same pin is still showing in the same layer.
+      const { pin, layer: was, src } = cell.stilled
+      if (cell.current === pin && was === layer) layer.src = src
+      cell.stilled = null
+    }
+  }
+  schedule()
+})
+
 api.onFeedState(({ canGoBack }) => { $('feedBack').disabled = !canGoBack })
 
 // Saves made from the feed's right-click menu report here, since the feed page is Pinterest's.
@@ -627,6 +649,8 @@ function exposeDebug() {
       muting: tile.classList.contains('muting'),
       searching: tile.classList.contains('searching'),
       hovering,
+      gaming,
+      flipQueued: timer !== null,
       curate: { hidden: settings.hidden.length, mutedWords: settings.mutedWords, skipSaved: settings.skipSaved, skipMemes: settings.skipMemes, shape: settings.shape, taste: settings.taste },
       status: $('status').hidden ? null : $('statusText').textContent,
     }),
@@ -637,6 +661,7 @@ function exposeDebug() {
     edit,
     editMuted,
     editSearch,
+    closeEdit,
     hide: () => hide(),
     kept: () => allPins.filter(keepsSure).length,
     titles: () => allPins.map(p => p.title),
