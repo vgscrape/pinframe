@@ -7,6 +7,8 @@ A desktop widget for Windows that works like the iPhone photo widget, fed from P
 - **Boards** cycles through your sources: public Pinterest boards and profiles, subreddits (`r/ImaginaryLandscapes`), DeviantArt artists (their gallery link) and DeviantArt searches (`da: concept art`), Tumblr blogs (`name.tumblr.com`), and Bluesky accounts or custom feeds (`bsky.app/profile/...` links, like the Artists: Trending feed), all mixed. Instagram and X can't be added: neither has anything public to read without signing in.
 - **Live feed** shows Pinterest's own page inside the widget, for signing in and browsing. **▶** scrolls it a screenful at a time. Right-click an image and choose **Save image to Pictures** to keep a copy. Links to other sites open in your browser.
 
+While a fullscreen game (or any fullscreen window, like a video) is in front, the widget pauses: no flips, no loading, animated pins hold still, and the hidden Pinterest page closes. It picks up again when you leave the game.
+
 **Layout** (right-click menu) shows one picture at a time, or four in a 2×2 square: mixed from everything, or one source per square. One square changes each interval.
 
 **Curate** (right-click menu) controls what the frame shows, for every source: skip memes and text posts (on by default; it goes by tags and titles like Memes, Quotes, Tweets, Relatable), skip pins you've already saved, show only portrait or only landscape pins (squares pass both), and mute words so pins whose title or tags mention them are skipped.
