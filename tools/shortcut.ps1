@@ -1,10 +1,10 @@
-# Puts a "Pinframe" shortcut on your desktop that starts the widget with this folder's Electron.
+# Puts a "Pinframe" shortcut in the Start menu (the desktop is kept to a few icons) that starts the widget with this folder's Electron.
 # Run it again (npm run shortcut) if you move this folder.
 $project = Split-Path -Parent $PSScriptRoot
 $electron = Join-Path $project 'node_modules\electron\dist\electron.exe'
 if (-not (Test-Path $electron)) { throw "Electron isn't installed in $project yet. Run npm install there first." }
 
-$link = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Pinframe.lnk'
+$link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Pinframe.lnk'
 $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
 $shortcut.TargetPath = $electron
 $shortcut.Arguments = "`"$project`""

@@ -26,7 +26,7 @@ npm install
 npm start
 ```
 
-`npm run shortcut` puts a **Pinframe** shortcut on your desktop. Run it again if you move this folder.
+`npm run shortcut` puts a **Pinframe** shortcut in the Start menu. Run it again if you move this folder.
 
 On first launch the widget flips over and asks for sources. Paste one per line: a board link (`https://www.pinterest.com/pinterest/home-decor/`), a profile link or username, `r/subreddit`, a DeviantArt artist link, `da: search words`, a Tumblr blog, or a Bluesky account or feed link.
 
